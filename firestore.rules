@@ -1,9 +1,128 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default aman hingga skema dan hak akses disepakati bersama.
-    match /{document=**} {
-      allow read, write: if false;
+    function staff() {
+      return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return request.auth != null && staff().role == 'admin';
+    }
+
+    function ownsDoctor(doctorId) {
+      return request.auth != null && staff().role == 'doctor' && staff().doctorId == doctorId;
+    }
+
+    function validDoctor(doctorId) {
+      return doctorId is string && doctorId.matches('^[A-Za-z0-9_-]+$') && exists(/databases/$(database)/documents/doctors/$(doctorId));
+    }
+
+    function validDate(date) {
+      return date is string && date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function filled(value, maxLength) {
+      return value is string && value.size() > 0 && value.size() <= maxLength && value.matches('.*[^ ].*');
+    }
+
+    function validTime(time) {
+      return time is string && time.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function validAppointment(value) {
+      return value.keys().hasOnly([
+        'doctorId', 'date', 'startTime', 'endTime', 'patientName', 'patientRecordNo', 'purpose',
+        'room', 'status', 'createdByRole', 'createdByName', 'createdAt', 'updatedAt',
+        'revisionReason', 'cancellationReason', 'approvedBy', 'isDummy'
+      ])
+        && validDoctor(value.doctorId) && validDate(value.date)
+        && validTime(value.startTime) && validTime(value.endTime)
+        && value.startTime < value.endTime
+        && (value.endTime <= '12:00' || value.startTime >= '13:00')
+        && filled(value.patientName, 160) && filled(value.patientRecordNo, 100)
+        && filled(value.purpose, 1000) && filled(value.room, 100)
+        && value.status in ['pending', 'needs_revision', 'confirmed', 'cancelled']
+        && value.createdByRole in ['admin', 'doctor'] && filled(value.createdByName, 160)
+        && value.createdAt is string && value.updatedAt is string
+        && value.revisionReason is string && value.revisionReason.size() <= 1000
+        && value.cancellationReason is string && value.cancellationReason.size() <= 1000
+        && value.isDummy == false;
+    }
+
+    function dayPath(appointment) {
+      let key = appointment.date + '--' + appointment.doctorId;
+      return /databases/$(database)/documents/bookedDays/$(key);
+    }
+
+    function hasReservation(id, appointment) {
+      let slots = getAfter(dayPath(appointment)).data.slots;
+      return slots[id].startTime == appointment.startTime && slots[id].endTime == appointment.endTime;
+    }
+
+    function clearedReservation(id, previous) {
+      return !(id in getAfter(dayPath(previous)).data.slots);
+    }
+
+    function validTransition(id, before, after) {
+      let changed = after.diff(before).affectedKeys();
+      let scheduleFields = ['doctorId', 'date', 'startTime', 'endTime', 'patientName', 'purpose', 'room', 'updatedAt'];
+      return (
+        isAdmin() && (
+          (before.status == 'pending' && before.createdByRole == 'doctor' &&
+            ((after.status == 'confirmed' && after.revisionReason == '' &&
+                changed.hasOnly(['status', 'revisionReason', 'approvedBy', 'updatedAt']) && hasReservation(id, after))
+              || (after.status == 'needs_revision' && filled(after.revisionReason, 1000) &&
+                changed.hasOnly(['status', 'revisionReason', 'updatedAt']))))
+          || (before.status == 'confirmed' && (
+            (after.status == 'confirmed' && changed.hasOnly(scheduleFields) &&
+              hasReservation(id, after) &&
+              (dayPath(before) == dayPath(after) || clearedReservation(id, before)))
+            || (after.status == 'cancelled' && filled(after.cancellationReason, 1000) &&
+              changed.hasOnly(['status', 'cancellationReason', 'updatedAt']) && clearedReservation(id, before))
+          ))
+        )
+      ) || (
+        ownsDoctor(before.doctorId) && before.createdByRole == 'doctor' &&
+        before.status in ['pending', 'needs_revision'] &&
+        after.status == 'pending' && after.revisionReason == '' &&
+        changed.hasOnly(['status', 'revisionReason', 'date', 'startTime', 'endTime', 'patientName', 'purpose', 'room', 'updatedAt'])
+      );
+    }
+
+    match /staff/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /doctors/{id} {
+      allow get: if isAdmin() || ownsDoctor(id);
+      allow list: if isAdmin();
+    }
+
+    match /appointments/{id} {
+      allow read: if isAdmin() || ownsDoctor(resource.data.doctorId);
+      allow create: if validAppointment(request.resource.data)
+        && request.resource.data.revisionReason == '' && request.resource.data.cancellationReason == ''
+        && !('approvedBy' in request.resource.data)
+        && (
+          (isAdmin() && request.resource.data.status == 'confirmed' &&
+            request.resource.data.createdByRole == 'admin' && hasReservation(id, request.resource.data))
+          || (ownsDoctor(request.resource.data.doctorId) && request.resource.data.status == 'pending' &&
+            request.resource.data.createdByRole == 'doctor')
+        );
+      allow update: if validAppointment(request.resource.data) &&
+        validTransition(id, resource.data, request.resource.data);
+    }
+
+    match /bookedDays/{key} {
+      allow get: if isAdmin() || (
+        request.auth != null && staff().role == 'doctor' &&
+        key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}--' + staff().doctorId + '$')
+      );
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly(['doctorId', 'date', 'slots']) &&
+        validDoctor(request.resource.data.doctorId) && validDate(request.resource.data.date) &&
+        key == request.resource.data.date + '--' + request.resource.data.doctorId &&
+        request.resource.data.slots is map;
     }
   }
 }

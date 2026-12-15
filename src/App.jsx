@@ -1,13 +1,479 @@
-import React, { useState } from 'react';
-import Sidebar, { navigation } from './components/Sidebar';
-import Icon from './components/Icon';
-import Dashboard from './pages/admin/Dashboard';
-import { appointments } from './data/clinicData';
-export default function App(){
-  const [page,setPage]=useState('dashboard');
-  const [search,setSearch]=useState('');
-  const [open,setOpen]=useState(false);
-  const current=navigation.find(x=>x.id===page);
-  const pending=appointments.filter(a=>a.status==='pending').length;
-  return <div className="app-shell"><Sidebar page={page} onNavigate={p=>{setPage(p);setSearch('')}} open={open} onClose={()=>setOpen(false)} pending={pending}/><div className="main-area"><header className="topbar"><button className="mobile-menu icon-button" aria-label="Buka menu" onClick={()=>setOpen(true)}><Icon name="menu" size={22}/></button><label className="search-box"><Icon name="search" size={17}/><input aria-label="Cari pasien, dokter, atau tanggal" placeholder="Cari pasien, dokter, atau tanggal..." value={search} onChange={e=>setSearch(e.target.value)}/></label><div className="top-actions"><button className="primary-button" disabled title="Menunggu integrasi data"><Icon name="plus" size={17}/> Tambah Janji</button><button className="icon-button notification" disabled aria-label="Notifikasi belum tersedia"><Icon name="bell" size={20}/></button><div className="avatar top-avatar" title="Admin Klinik"><Icon name="user" size={17}/></div></div></header><main className="main-content">{page==='dashboard'||page==='schedule'?<Dashboard search={search} scheduleOnly={page==='schedule'}/>:<section className="placeholder-page"><h1>{current.label}</h1><div className="empty-state"><div className="empty-icon"><Icon name={current.icon} size={28}/></div><h3>Belum ada data</h3><p>Halaman ini disiapkan untuk pengembangan selanjutnya.</p></div></section>}</main></div></div>
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { DOCTORS, setDoctors } from './data/seedData';
+import { scheduleService } from './services/scheduleService';
+import { LoginPage } from './components/LoginPage';
+import { AppLayout } from './components/AppLayout';
+import { DoctorDashboard } from './components/doctor/DoctorDashboard';
+import { DoctorProposalsPage } from './components/doctor/DoctorProposalsPage';
+import { AdminDashboard } from './components/admin/AdminDashboard';
+import { AdminApprovalsPage } from './components/admin/AdminApprovalsPage';
+import { PatientHistoryPage } from './components/admin/PatientHistoryPage';
+import { ClinicAnalyticsPage } from './components/admin/ClinicAnalyticsPage';
+import { ScheduleView } from './components/ScheduleView';
+import { AppointmentDetailModal } from './components/AppointmentDetailModal';
+import { ProposalFormModal } from './components/doctor/ProposalFormModal';
+import { AdminAppointmentForm } from './components/admin/AdminAppointmentForm';
+import { ReasonPromptModal } from './components/admin/ReasonPromptModal';
+import { WhatsAppDraftModal } from './components/admin/WhatsAppDraftModal';
+
+const isFirebase = scheduleService.isFirebaseMode();
+const isPreview = !isFirebase && !scheduleService.isRemoteMode();
+const previewUser = { id: null, role: 'admin', name: 'Pratinjau Admin', initials: '' };
+
+export default function App() {
+  const [user, setUser] = useState(() => isPreview ? previewUser : scheduleService.getSavedSession());
+  const [, setDoctorVersion] = useState(0);
+  const [checkingSession, setCheckingSession] = useState(isFirebase);
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [appointments, setAppointments] = useState([]);
+  const [loadingData, setLoadingData] = useState(false);
+  const latestScheduleRead = useRef(0);
+
+  // Toast status (berhasil / gagal / proses)
+  const [toasts, setToasts] = useState([]);
+
+  // Modal states
+  const [detailAppointment, setDetailAppointment] = useState(null);
+  const [proposalModalState, setProposalModalState] = useState({ open: false, initialData: null });
+  const [adminModalState, setAdminModalState] = useState({ open: false, initialData: null });
+  const [reasonPromptState, setReasonPromptState] = useState({
+    open: false,
+    mode: null, // 'revision' | 'cancel'
+    target: null,
+  });
+  const [draftState, setDraftState] = useState({
+    appointment: null,
+    data: null,
+    useFallbackOnly: false,
+  });
+
+  const pushToast = useCallback((type, title, message) => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev, { id, type, title, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const refreshAppointments = useCallback(
+    async (activeUser = user) => {
+      if (!activeUser || isFirebase || isPreview) return;
+      const requestId = ++latestScheduleRead.current;
+      setLoadingData(true);
+      try {
+        const data = await scheduleService.listAppointments(activeUser);
+        if (requestId === latestScheduleRead.current) setAppointments(data);
+      } catch (err) {
+        if (requestId === latestScheduleRead.current) {
+          pushToast('error', 'Gagal Memuat Jadwal', err.message || 'Terjadi kesalahan saat mengambil data.');
+        }
+      } finally {
+        if (requestId === latestScheduleRead.current) setLoadingData(false);
+      }
+    },
+    [user, pushToast]
+  );
+
+  useEffect(() => {
+    if (!isFirebase) return undefined;
+    let active = true;
+    const stop = scheduleService.watchFirebaseSession((profile) => {
+      if (!active) return;
+      setUser((current) => current?.id === profile?.id ? current : profile);
+      if (!profile) setAppointments([]);
+      setCheckingSession(false);
+    }, (err) => {
+      if (!active) return;
+      setUser(null);
+      setAppointments([]);
+      setCheckingSession(false);
+      pushToast('error', 'Sesi Firebase Gagal Dimuat', err.message);
+    });
+    return () => { active = false; stop?.(); };
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!user || isPreview) return undefined;
+    if (isFirebase) {
+      setLoadingData(true);
+      return scheduleService.watchFirebaseAppointments(user, (items) => {
+        setAppointments(items);
+        setLoadingData(false);
+      }, (err) => {
+        setAppointments([]);
+        setLoadingData(false);
+        pushToast('error', 'Gagal Memuat Jadwal', err.message);
+      });
+    }
+    refreshAppointments(user);
+    return scheduleService.subscribeLocalChanges(() => refreshAppointments(user));
+  }, [user, refreshAppointments, pushToast]);
+
+  useEffect(() => {
+    setDoctors([]);
+    setDoctorVersion((v) => v + 1);
+    if (!isFirebase || !user) return undefined;
+    return scheduleService.watchFirebaseDoctors(user, (items) => {
+      setDoctors(items);
+      setDoctorVersion((v) => v + 1);
+    }, (err) => pushToast('error', 'Gagal Memuat Dokter', err.message));
+  }, [user, pushToast]);
+
+  const loadAppointmentFormData = useCallback(() => scheduleService.loadAppointmentFormData(user), [user]);
+
+  const handleLogin = async (credentials) => {
+    const loggedInUser = await scheduleService.login(credentials);
+    setUser(loggedInUser);
+    setActiveTab('dashboard');
+    window.scrollTo(0, 0);
+    pushToast('success', 'Berhasil Masuk', `Selamat datang, ${loggedInUser.name}`);
+  };
+
+  const closeAdminForm = () => setAdminModalState({ open: false, initialData: null });
+
+  const openAdminForm = (initialData = null) => {
+    setAdminModalState({ open: true, initialData });
+    window.scrollTo(0, 0);
+  };
+
+  const handleNavigate = (tab) => {
+    closeAdminForm();
+    setActiveTab(tab);
+  };
+
+  const handleLogout = async () => {
+    if (isPreview) { setActiveTab('dashboard'); return; }
+    try {
+      await scheduleService.logout();
+    } catch (err) {
+      pushToast('error', 'Gagal Keluar', err.message);
+      return;
+    }
+    latestScheduleRead.current += 1;
+    setLoadingData(false);
+    setToasts([]);
+    setUser(null);
+    setAppointments([]);
+    setDetailAppointment(null);
+    setProposalModalState({ open: false, initialData: null });
+    closeAdminForm();
+    setReasonPromptState({ open: false, mode: null, target: null });
+    setDraftState({ appointment: null, data: null, useFallbackOnly: false });
+    setHistoryQuery('');
+    pushToast('info', 'Keluar Sistem', 'Anda telah keluar dari portal Dentalife.');
+  };
+
+  // Aksi Dokter: kirim atau perbaiki pengajuan
+  const handleDoctorProposalSubmit = async (payload, editId) => {
+    if (editId) {
+      await scheduleService.updateDoctorProposal(editId, payload, user);
+      pushToast('success', 'Pengajuan Diperbarui', 'Perubahan pengajuan telah dikirim ulang ke Admin FO.');
+    } else {
+      await scheduleService.submitDoctorProposal(payload, user);
+      pushToast('success', 'Pengajuan Terkirim', 'Pengajuan janji masuk antrean persetujuan Admin FO.');
+    }
+    await refreshAppointments(user);
+  };
+
+  // Aksi Admin: tambah atau ubah janji
+  const handleAdminAppointmentSubmit = async (payload, editId) => {
+    if (isPreview) throw new Error('Database belum terhubung. Penyimpanan dinonaktifkan.');
+    if (editId) {
+      await scheduleService.updateAppointmentByAdmin(editId, payload, user);
+      pushToast('success', 'Janji Diperbarui', 'Perubahan jadwal langsung tersinkron ke dokter.');
+    } else {
+      await scheduleService.createByAdmin(payload, user);
+      pushToast('success', 'Janji Tersimpan', 'Janji baru tersimpan dengan status Terkonfirmasi.');
+    }
+    await refreshAppointments(user);
+  };
+
+  // Aksi Admin: setujui pengajuan dokter
+  const handleApproveProposal = async (id) => {
+    try {
+      await scheduleService.approveProposal(id, user);
+      pushToast('success', 'Pengajuan Disetujui', 'Jadwal berubah menjadi Terkonfirmasi dan muncul di jadwal dokter.');
+      await refreshAppointments(user);
+    } catch (err) {
+      pushToast('error', 'Pengajuan Gagal Disetujui', err.message);
+    }
+  };
+
+  // Aksi Admin: minta penyesuaian atau batalkan (wajib alasan)
+  const handleConfirmReasonPrompt = async (reason) => {
+    const { mode, target } = reasonPromptState;
+    if (!target) return;
+
+    if (mode === 'revision') {
+      await scheduleService.requestRevision(target.id, reason, user);
+      pushToast('warning', 'Dikembalikan untuk Penyesuaian', `Catatan dikirim ke dokter terkait pasien ${target.patientName}.`);
+    } else if (mode === 'cancel') {
+      await scheduleService.cancelAppointment(target.id, reason, user);
+      pushToast('success', 'Janji Dibatalkan', `Slot ${target.startTime}–${target.endTime} kembali tersedia.`);
+    }
+    setDetailAppointment(null);
+    await refreshAppointments(user);
+  };
+
+  const handleOpenDraftWA = async (appointment, useFallbackOnly = false) => {
+    if (!appointment) return;
+    try {
+      const data = await scheduleService.generateConfirmationDraft(appointment, { useFallbackOnly });
+      setDetailAppointment(null);
+      setDraftState({ appointment, data, useFallbackOnly });
+    } catch {
+      const data = await scheduleService.generateConfirmationDraft(appointment, { useFallbackOnly: true });
+      setDetailAppointment(null);
+      setDraftState({ appointment, data, useFallbackOnly: true });
+      pushToast('warning', 'Layanan AI Tidak Tersedia', 'Draf dibuat dari template. Periksa pesan sebelum menyalinnya.');
+    }
+  };
+
+  const handleQuickAdd = (slotPreset) => {
+    if (user?.role === 'admin') {
+      openAdminForm(slotPreset);
+    } else {
+      setProposalModalState({ open: true, initialData: slotPreset });
+    }
+  };
+
+  if (checkingSession) {
+    return <main className="page-content" role="status">Memeriksa sesi Firebase…</main>;
+  }
+
+  if (!user) {
+    return (
+      <>
+        <LoginPage onLogin={handleLogin} emailOnly={isFirebase} />
+        <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
+      </>
+    );
+  }
+
+  const pendingBadgeCount =
+    user.role === 'admin' ? appointments.filter((a) => a.status === 'pending').length : 0;
+  const revisionBadgeCount =
+    user.role === 'doctor'
+      ? appointments.filter((a) => a.doctorId === user.id && a.status === 'needs_revision').length
+      : 0;
+
+  return (
+    <>
+      <AppLayout
+        user={user}
+        activeTab={adminModalState.open ? 'schedule' : activeTab}
+        onSelectTab={handleNavigate}
+        key={`${user.role}:${user.id}`}
+        appointments={appointments}
+        doctors={DOCTORS}
+        onSearchResult={setDetailAppointment}
+        onLogout={isPreview ? undefined : handleLogout}
+        onPrimaryAction={() =>
+          user.role === 'admin'
+            ? openAdminForm()
+            : setProposalModalState({ open: true, initialData: null })
+        }
+        pendingBadgeCount={pendingBadgeCount}
+        revisionBadgeCount={revisionBadgeCount}
+      >
+        {isPreview && <div className="alert-box info" style={{ marginBottom: 16 }}><Info size={16} />Mode pratinjau — database belum terhubung. Data masih kosong dan penyimpanan dinonaktifkan.</div>}
+        {loadingData && (
+          <div className="alert-box info" style={{ marginBottom: 16 }}>
+            <Info size={16} />
+            <span>Memuat data jadwal praktik...</span>
+          </div>
+        )}
+
+        {user.role === 'doctor' && activeTab === 'dashboard' && (
+          <DoctorDashboard
+            doctor={user}
+            appointments={appointments}
+            onNavigate={setActiveTab}
+            onOpenProposalModal={(data) => setProposalModalState({ open: true, initialData: data })}
+            onSelectAppointment={setDetailAppointment}
+          />
+        )}
+
+        {user.role === 'doctor' && activeTab === 'schedule' && (
+          <ScheduleView
+            currentUser={user}
+            appointments={appointments}
+            onSelectAppointment={setDetailAppointment}
+            onQuickAdd={handleQuickAdd}
+          />
+        )}
+
+        {user.role === 'doctor' && activeTab === 'proposals' && (
+          <DoctorProposalsPage
+            doctor={user}
+            appointments={appointments}
+            onOpenProposalModal={(data) => setProposalModalState({ open: true, initialData: data })}
+            onSelectAppointment={setDetailAppointment}
+            onGoToSchedule={() => setActiveTab('schedule')}
+          />
+        )}
+
+        {user.role === 'admin' && (
+          <div hidden={adminModalState.open}>
+            {activeTab === 'dashboard' && (
+              <AdminDashboard
+                appointments={appointments}
+                onNavigate={setActiveTab}
+                currentUser={user}
+                onQuickAdd={handleQuickAdd}
+                onSelectAppointment={setDetailAppointment}
+                onApproveProposal={handleApproveProposal}
+                onRequestRevision={(target) =>
+                  setReasonPromptState({ open: true, mode: 'revision', target })
+                }
+                onOpenDraftWA={(appt) => handleOpenDraftWA(appt, false)}
+              />
+            )}
+
+            {activeTab === 'schedule' && (
+              <ScheduleView
+                currentUser={user}
+                appointments={appointments}
+                onSelectAppointment={setDetailAppointment}
+                onQuickAdd={handleQuickAdd}
+                onApproveProposal={handleApproveProposal}
+                onRequestRevision={(target) => setReasonPromptState({ open: true, mode: 'revision', target })}
+                onOpenDraftWA={handleOpenDraftWA}
+              />
+            )}
+
+            {activeTab === 'approvals' && (
+              <AdminApprovalsPage
+                appointments={appointments}
+                onApproveProposal={handleApproveProposal}
+                onRequestRevision={(target) =>
+                  setReasonPromptState({ open: true, mode: 'revision', target })
+                }
+                onSelectAppointment={setDetailAppointment}
+              />
+            )}
+
+            {activeTab === 'analytics' && (
+              <ClinicAnalyticsPage appointments={appointments} />
+            )}
+            {activeTab === 'history' && (
+              <PatientHistoryPage appointments={appointments} query={historyQuery} onQueryChange={setHistoryQuery}
+                onSelectAppointment={setDetailAppointment} />
+            )}
+          </div>
+        )}
+
+        {user.role === 'admin' && adminModalState.open && (
+          <AdminAppointmentForm key={adminModalState.initialData?.id || 'new'}
+            appointments={appointments} initialData={adminModalState.initialData} onClose={closeAdminForm}
+            onSubmit={handleAdminAppointmentSubmit} onParseWhatsApp={(text) => scheduleService.parseWhatsAppMessage(text)}
+            loadFormData={loadAppointmentFormData} readOnly={!isFirebase} />
+        )}
+      </AppLayout>
+
+      {/* Modals */}
+      <AppointmentDetailModal
+        appointment={reasonPromptState.open ? null : detailAppointment}
+        currentUser={user}
+        onClose={() => setDetailAppointment(null)}
+        onEditByAdmin={(appt) => {
+          setDetailAppointment(null);
+          openAdminForm(appt);
+        }}
+        onCancelByAdmin={(appt) => {
+          setReasonPromptState({ open: true, mode: 'cancel', target: appt });
+        }}
+        onOpenDraftWA={(appt) => handleOpenDraftWA(appt, false)}
+        onFixProposal={(appt) => {
+          setDetailAppointment(null);
+          setProposalModalState({ open: true, initialData: appt });
+        }}
+      />
+
+      {user.role === 'doctor' && (
+        <ProposalFormModal
+          isOpen={proposalModalState.open}
+          doctor={user}
+          appointments={appointments}
+          initialData={proposalModalState.initialData}
+          onClose={() => setProposalModalState({ open: false, initialData: null })}
+          onSubmit={handleDoctorProposalSubmit}
+          loadFormData={loadAppointmentFormData}
+          readOnly={!isFirebase}
+        />
+      )}
+
+      <ReasonPromptModal
+        target={reasonPromptState.target}
+        isRevision={reasonPromptState.mode === 'revision'}
+        isOpen={reasonPromptState.open}
+        title={
+          reasonPromptState.mode === 'revision'
+            ? `Minta Penyesuaian — ${reasonPromptState.target?.patientName || ''}`
+            : `Batalkan Janji — ${reasonPromptState.target?.patientName || ''}`
+        }
+        subtitle={
+          reasonPromptState.mode === 'revision'
+            ? 'Alasan ini akan tampil langsung pada Portal Dokter agar dokter dapat memperbaiki pengajuan.'
+            : 'Pembatalan akan mengosongkan kembali slot praktik dan menampilkan alasan kepada dokter.'
+        }
+        placeholder={
+          reasonPromptState.mode === 'revision'
+            ? 'Contoh: Jam 10.00 sudah terisi pasien lain. Mohon geser ke slot 15:30.'
+            : 'Contoh: Pasien demam, reschedule ke pekan depan.'
+        }
+        confirmLabel={reasonPromptState.mode === 'revision' ? 'Kirim Catatan Penyesuaian' : 'Konfirmasi Batalkan Janji'}
+        onClose={() => setReasonPromptState({ open: false, mode: null, target: null })}
+        onConfirm={handleConfirmReasonPrompt}
+      />
+
+      <WhatsAppDraftModal
+        appointment={draftState.appointment}
+        draftData={draftState.data}
+        onToggleFallback={scheduleService.isRemoteMode()
+          ? () => handleOpenDraftWA(draftState.appointment, !draftState.useFallbackOnly)
+          : null}
+        usesTemplate={draftState.useFallbackOnly}
+        onClose={() => setDraftState({ appointment: null, data: null, useFallbackOnly: false })}
+      />
+
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
+      />
+    </>
+  );
+}
+
+function ToastContainer({ toasts, onDismiss }) {
+  if (toasts.length === 0) return null;
+  return (
+    <div className="toast-container" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.type}`}>
+          {t.type === 'error' ? (
+            <AlertCircle size={18} color="#de7680" style={{ flexShrink: 0, marginTop: 1 }} />
+          ) : t.type === 'warning' ? (
+            <AlertCircle size={18} color="#ffcb2f" style={{ flexShrink: 0, marginTop: 1 }} />
+          ) : (
+            <CheckCircle2 size={18} color="#577256" style={{ flexShrink: 0, marginTop: 1 }} />
+          )}
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 800, fontSize: 13 }}>{t.title}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{t.message}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onDismiss(t.id)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#7d887d', padding: 2 }}
+            aria-label="Tutup notifikasi"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
 }

@@ -1,38 +1,24 @@
-# Dentalife Scheduling — Starter
+# Dentalife Scheduling — versi kosong
 
-React + Vite (JavaScript) + Firebase Web SDK. Tidak berisi akun, data dummy, halaman admin/dokter, atau data pasien. Folder disiapkan untuk kerja kelompok.
+## Menjalankan pratinjau
+Gunakan Node.js 24.12+ sesuai kebutuhan dependency Firebase pada lockfile.
 
-## Jalankan (Windows PowerShell)
-
-Ekstrak isi ZIP ke root repository `dentalifescheduling` yang sudah di-clone, di samping folder `.git` (jangan hapus `.git`). Kemudian buka terminal di root repository.
-
-```powershell
-npm.cmd install
-npm.cmd run dev
+```sh
+npm ci
+npm run dev
 ```
 
-Buka URL localhost yang ditampilkan Vite. Untuk build: `npm.cmd run build`.
+Buka URL Vite yang muncul. Tanpa konfigurasi database, aplikasi membuka dashboard Admin dalam mode pratinjau, tanpa login, tanpa data dokter/pasien/janji, tanpa akun demo, dan tanpa penyimpanan. Navigasi dan desain dipertahankan. Formulir dapat dilihat tetapi penyimpanan tidak tersedia. Mode ini tidak membaca data localStorage dari versi lama.
 
-## Konfigurasi Firebase
+## Menyambungkan Firebase baru nanti
+1. Buat project Firebase baru dan aplikasi Web, aktifkan Firestore (production mode) dan Authentication Email/Password.
+2. Salin `.env.example` ke `.env.local`, isi empat nilai konfigurasi aplikasi Web yang baru. Jangan gunakan konfigurasi project lama. Restart Vite.
+3. Deploy `firestore.rules` ke project baru yang dipilih dengan benar. Jangan gunakan aturan publik. Pastikan project target sebelum deploy.
+4. Buat akun admin di Firebase Authentication, kemudian dokumen `staff/{UID}` melalui console dengan `role: "admin"`, `name`, dan opsional `initials`. Login akan aktif pada mode Firebase.
+5. Saat siap memasukkan dokter sungguhan, buat dokumen `doctors/{doctorId}` berisi `name`, `shortName`, `initials`, `specialization`, `room`, `roomShort`, `practiceHours`, `isByCall` (boolean). ID hanya huruf, angka, underscore, atau strip. Untuk akun dokter, buat akun Authentication dan dokumen `staff/{UID}` dengan `role: "doctor"`, `doctorId` yang sama dengan ID dokumen dokter, dan opsional `name`.
+6. Aplikasi memakai `appointments` dan `bookedDays` untuk janji dan reservasi. Collection baru muncul ketika dokumen pertama disimpan. Riwayat pasien dan analitik dihitung dari janji; collection terpisah pada contoh database lama (patients, services, appointment_history, doctor_schedules, users) belum diintegrasikan.
 
-1. Di Firebase Console, buka Project settings > General > Your apps, pilih aplikasi Web.
-2. Salin `.env.example` menjadi `.env.local` (`Copy-Item .env.example .env.local` di PowerShell).
-3. Buka `.env.local` dan isi API key dan app ID dari SDK configuration. Cocokkan juga semua nilai lainnya.
-4. Restart Vite setelah mengubah env.
-5. `src/services/firebase.js` mengekspor `app`, `auth`, dan `db`. Ketika config belum lengkap, ketiganya bernilai `null`. Cek sebelum menggunakan.
-6. Aktifkan Email/Password di Authentication dan buat Firestore Standard dalam Production mode ketika diperlukan. Jangan gunakan data pasien nyata sebelum aturan akses sesuai peran siap.
+Tidak ada kredensial Firebase atau data operasional lama di paket. Jangan masukkan data pasien nyata sebelum aturan dan akses diverifikasi.
 
-File `firestore.rules` hanya contoh aturan deny-all awal, tidak otomatis terpasang pada Firebase. Aplikasi tidak membaca atau menulis data. Status konfigurasi di halaman bukan tes koneksi server.
-
-Variabel `VITE_` masuk ke bundle browser; konfigurasi Firebase Web bukan kredensial server. Jangan memasukkan private key, service account, atau password ke variabel tersebut. `.env.local` tidak ikut Git. Setiap anggota dapat mengambil konfigurasi Web dari project Firebase bersama.
-
-## GitHub
-
-```powershell
-git add .
-git commit -m "Initialize React Vite Firebase starter"
-git branch -M main
-git push -u origin main
-```
-
-Perintah ini digunakan pada repository baru yang benar-benar kosong. Tidak perlu `git init` ulang. Skema data, aturan akses berdasarkan role, dan UI dapat disepakati setelah data dummy diterima.
+## Pengujian
+`npm test` menjalankan uji utilitas kosong dan fixture terisolasi. `scripts/seed-emulators.mjs` hanya membuat akun/dokter uji pada emulator localhost apabila dijalankan manual; tidak digunakan saat menjalankan aplikasi. `tests/firebase.integration.mjs` membutuhkan emulator yang aktif dan fixture tersebut. Jangan gunakan fixture untuk Firebase produksi.
