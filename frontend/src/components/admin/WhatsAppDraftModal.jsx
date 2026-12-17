@@ -45,6 +45,13 @@ export function WhatsAppDraftModal({ appointment, draftData, onToggleFallback, u
           style={{ lineHeight: 1.5, fontSize: 13 }}
         />
 
+        {(draftData.source || draftData.warning) && (
+          <div className={`alert-box ${draftData.source === 'llm' ? 'info' : 'warning'}`} role="status" style={{ marginTop: 12, marginBottom: 0 }}>
+            <strong>{draftData.source === 'llm' ? 'Draf dari Gen AI' : 'Draf dari Template'}</strong>
+            {draftData.warning && <div style={{ marginTop: 3 }}>{draftData.warning}</div>}
+          </div>
+        )}
+
         <div
           style={{
             display: 'flex',

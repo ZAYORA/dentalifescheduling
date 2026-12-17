@@ -90,8 +90,8 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
   const duration = selectedService?.duration;
   const expectedEnd = addDuration(startTime, duration);
   useEffect(() => {
-    if (duration) setEndTime(expectedEnd);
-  }, [duration, expectedEnd]);
+    if (duration) setEndTime(addDuration(startTime, duration));
+  }, [duration, startTime]);
   useEffect(() => {
     if (selectedService) setPurpose(selectedService.name);
   }, [selectedService]);
@@ -149,7 +149,7 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
         throw new Error(result.error || 'Data janji belum ditemukan dalam pesan.');
       }
 
-      if (result.intent === 'pembatalan' || result.intent === 'ubah_jadwal') {
+      if (result.intent === 'pembatalan' || result.intent === 'ubah_jadwal' || result.intent === 'batal_janji') {
         throw new Error('Buka janji yang sudah ada untuk mengubah atau membatalkan jadwal.');
       }
       const extracted = result.extracted;
@@ -166,8 +166,26 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
       if (extracted.startTime) setStartTime(extracted.startTime);
       if (extracted.endTime) setEndTime(extracted.endTime);
       else if (extracted.startTime && result.source === 'Aturan lokal') setEndTime('');
-      if (extracted.purpose) { setPurpose(extracted.purpose); setServiceId(''); }
-      setAiResult({ message: 'Data dari pesan sudah ditambahkan. Periksa isian sebelum menyimpan.' });
+      if (extracted.purpose) {
+        const matchedService = findMatchingService(extracted.purpose, services);
+        if (matchedService) {
+          setServiceId(matchedService.id);
+          setPurpose(matchedService.name);
+          if (extracted.startTime) {
+            setEndTime(addDuration(extracted.startTime, matchedService.duration));
+          }
+        } else {
+          setPurpose(extracted.purpose);
+          setServiceId('');
+          setEndTime(extracted.startTime ? '' : endTime);
+        }
+      }
+      const missingFields = Array.isArray(result.missingFields) ? result.missingFields : [];
+      const modelWarning = result.warning ? ` ${result.warning}` : '';
+      const missingText = missingFields.length ? ` Field yang masih perlu dilengkapi: ${missingFields.join(', ')}.` : '';
+      setAiResult({
+        message: `Data dari pesan sudah ditambahkan. Periksa isian sebelum menyimpan.${missingText}${modelWarning}`,
+      });
     } catch (err) {
       setAiResult({ error: err.message || 'Pesan gagal diproses. Silakan isi jadwal secara manual.' });
     } finally {
@@ -175,7 +193,7 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
     }
   };
 
-  const handleSubmit = async (event) => {
+  const handleSubmit = async (event = {}) => {
     event.preventDefault();
     if (readOnly || !doctorId || submitting || extracting || conflict.hasConflict) return;
     if (durationInvalid) { setError('Pilih layanan dan jam mulai yang valid.'); return; }
@@ -203,6 +221,27 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
       setSubmitting(false);
     }
   };
+
+  function normalizeTreatmentName(value) {
+    return String(value || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function findMatchingService(extractedPurpose, services) {
+    const normalizedPurpose = normalizeTreatmentName(extractedPurpose);
+    if (!normalizedPurpose) return null;
+
+    return services.find((service) => {
+      const normalizedName = normalizeTreatmentName(service.name);
+      return normalizedName === normalizedPurpose
+        || normalizedName.includes(normalizedPurpose)
+        || normalizedPurpose.includes(normalizedName);
+    }) || null;
+  }
 
   return (
     <section className="appointment-page shared-appointment-form">
