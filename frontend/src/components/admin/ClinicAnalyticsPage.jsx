@@ -205,7 +205,16 @@ export function ClinicAnalyticsPage({ appointments }) {
         <div className="card" style={{ padding: 20 }}>
           <h2 className="section-title">Dasbor Data Science</h2>
           <p className="page-subheading">Lihat hasil analisis lengkap dan simulasi risiko pembatalan dari tim DS.</p>
-          <p className="page-subheading">Sumber analitik eksternal belum dihubungkan.</p>
+          <a
+	    href="https://dentalifescheduling.streamlit.app/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-primary"
+            style={{ marginTop: 12, textDecoration: 'none' }}
+          >
+            <BarChart3 size={16} />
+            Buka Dashboard Data Science
+          </a>
         </div>
 
         <div className="card" style={{ padding: 20 }}>
