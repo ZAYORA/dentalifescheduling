@@ -1,4 +1,4 @@
-# Dentalife Scheduling — versi kosong
+# Dentalife Scheduling
 
 ## Menjalankan pratinjau
 Gunakan Node.js 24.12+ sesuai kebutuhan dependency Firebase pada lockfile.
