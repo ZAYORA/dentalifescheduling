@@ -11,16 +11,32 @@ const STORAGE_APPT_KEY = 'dentalife_clean_appointments_v1';
 const STORAGE_SESSION_KEY = 'dentalife_clean_session_v1';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
+const ORCHESTRATOR_BASE_URL = import.meta.env.VITE_ORCHESTRATOR_BASE_URL || '';
+const ML_API_BASE_URL = import.meta.env.VITE_ML_API_BASE_URL || '';
 const firebaseEnabled = import.meta.env.VITE_FIREBASE_EMULATORS === 'true' ||
   Boolean(import.meta.env.VITE_FIREBASE_PROJECT_ID);
 
-// Klien Axios siap pakai untuk endpoint Express /api/v1 & PostgreSQL
+// Klien untuk backend aplikasi/Express atau layanan remote yang sudah ada.
 export const apiClient = axios.create({
   baseURL: API_BASE_URL || undefined,
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json',
   },
+});
+
+// Klien terpisah untuk model/orchestrator. API key Gemini tetap hanya di backend.
+export const orchestratorClient = axios.create({
+  baseURL: ORCHESTRATOR_BASE_URL || undefined,
+  timeout: 15000,
+  headers: { 'Content-Type': 'application/json' },
+});
+
+// Klien terpisah untuk ekstraksi janji ML. API key Gemini tidak dikirim ke frontend.
+export const mlApiClient = axios.create({
+  baseURL: ML_API_BASE_URL || undefined,
+  timeout: 10000,
+  headers: { 'Content-Type': 'application/json' },
 });
 
 function loadLocalAppointments() {
@@ -497,6 +513,42 @@ export const scheduleService = {
   },
 
   async parseWhatsAppMessage(rawText, options = {}) {
+    if (ML_API_BASE_URL) {
+      try {
+        const { data } = await mlApiClient.post('/api/v1/extract-booking', {
+          text: rawText,
+          message_datetime: new Date().toISOString(),
+        });
+
+        const normalization = data.normalisasi || {};
+        const entities = data.entities || {};
+        const doctor = DOCTORS.find((item) =>
+          item.name?.toLowerCase() === normalization.dokter_terdaftar?.toLowerCase()
+        );
+
+        return {
+          ok: data.status === 'menunggu_konfirmasi_admin' && data.isi_form_otomatis,
+          intent: data.intent,
+          source: 'Model ML',
+          extracted: {
+            patientName: entities.nama_pasien || '',
+            doctorId: doctor?.id || '',
+            date: normalization.tanggal_iso || '',
+            startTime: normalization.jam_24 || '',
+            endTime: '',
+            purpose: normalization.keperluan_kanonik || entities.keperluan || '',
+          },
+          missingFields: data.missing_fields || [],
+          warning: (data.peringatan || []).join(' '),
+          error: data.status !== 'menunggu_konfirmasi_admin'
+            ? 'Data masih perlu dikonfirmasi sebelum dimasukkan ke formulir.'
+            : '',
+        };
+      } catch {
+        // Jika ML API tidak tersedia, gunakan parser lokal sebagai fallback.
+      }
+    }
+
     if (this.isRemoteMode()) {
       try {
         const { data } = await apiClient.post('/ai/parse-message', { text: rawText });
@@ -511,16 +563,43 @@ export const scheduleService = {
         };
       }
     }
+
     return parseWhatsAppMessageLocal(rawText, DOCTORS, { ...options, allowDefaults: false });
   },
 
   async generateConfirmationDraft(appointment, { useFallbackOnly = false } = {}) {
     const doctor = DOCTORS.find((d) => d.id === appointment.doctorId);
+
+    if (ORCHESTRATOR_BASE_URL && !useFallbackOnly) {
+      try {
+        const evaluation = await this.evaluateAppointment({
+          ...appointment,
+          patientName: appointment.patientName,
+          doctorName: doctor?.name,
+          purpose: appointment.purpose,
+          patientMode: appointment.patientMode || 'existing',
+        }, { includeConfirmation: true });
+
+        const draft = evaluation?.konfirmasi?.draft;
+        if (draft?.trim()) {
+          return {
+            text: draft,
+            source: evaluation.konfirmasi.sumber,
+            risk: evaluation.risiko,
+            warning: evaluation.konfirmasi.peringatan || null,
+          };
+        }
+      } catch {
+        // Tetap gunakan template lokal bila orchestrator/LLM tidak tersedia.
+      }
+    }
+
     if (this.isRemoteMode() && !useFallbackOnly) {
       const { data } = await apiClient.post('/ai/draft-confirmation', { appointmentId: appointment.id });
       if (!data.text?.trim()) throw new Error('Layanan tidak menghasilkan draf pesan.');
       return data;
     }
+
     return buildWhatsAppDraft(appointment, doctor, { useFallbackOnly: true });
   },
 
@@ -537,5 +616,48 @@ export const scheduleService = {
     const fresh = createInitialAppointments();
     saveLocalAppointments(fresh);
     return fresh;
+  },
+
+  formatHariIndonesia(dateText) {
+    const date = new Date(`${dateText}T00:00:00`);
+    if (Number.isNaN(date.getTime())) return '';
+    return ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][date.getDay()] || '';
+  },
+
+  hitungLeadTime(dateText) {
+    const date = new Date(`${dateText}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (Number.isNaN(date.getTime())) return null;
+    return Math.max(0, Math.round((date.getTime() - today.getTime()) / 86400000));
+  },
+
+  async evaluateAppointment(payload, options = {}) {
+    if (!ORCHESTRATOR_BASE_URL) return null;
+
+    const doctor = DOCTORS.find((item) => item.id === payload.doctorId);
+    const request = {
+      id_janji: payload.id || payload.appointmentId || null,
+      nama_pasien: payload.patientName,
+      tanggal: payload.date,
+      hari: this.formatHariIndonesia(payload.date),
+      jam_mulai: payload.startTime,
+      nama_dokter: doctor?.name || payload.doctorName || payload.doctorId,
+      keperluan: payload.purpose,
+      pasien_baru: payload.patientMode === 'new',
+      lead_time_hari: this.hitungLeadTime(payload.date),
+      include_confirmation: options.includeConfirmation !== false,
+    };
+
+    for (const route of ['/api/website/appointments/evaluate', '/api/janji/evaluasi']) {
+      try {
+        const { data } = await orchestratorClient.post(route, request);
+        return data;
+      } catch (error) {
+        if (error.response?.status !== 404) throw error;
+      }
+    }
+
+    throw new Error('Endpoint evaluasi orchestrator tidak tersedia.');
   },
 };

@@ -149,7 +149,7 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
         throw new Error(result.error || 'Data janji belum ditemukan dalam pesan.');
       }
 
-      if (result.intent === 'pembatalan' || result.intent === 'ubah_jadwal') {
+      if (result.intent === 'pembatalan' || result.intent === 'ubah_jadwal' || result.intent === 'batal_janji') {
         throw new Error('Buka janji yang sudah ada untuk mengubah atau membatalkan jadwal.');
       }
       const extracted = result.extracted;
@@ -167,7 +167,12 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
       if (extracted.endTime) setEndTime(extracted.endTime);
       else if (extracted.startTime && result.source === 'Aturan lokal') setEndTime('');
       if (extracted.purpose) { setPurpose(extracted.purpose); setServiceId(''); }
-      setAiResult({ message: 'Data dari pesan sudah ditambahkan. Periksa isian sebelum menyimpan.' });
+      const missingFields = Array.isArray(result.missingFields) ? result.missingFields : [];
+      const modelWarning = result.warning ? ` ${result.warning}` : '';
+      const missingText = missingFields.length ? ` Field yang masih perlu dilengkapi: ${missingFields.join(', ')}.` : '';
+      setAiResult({
+        message: `Data dari pesan sudah ditambahkan. Periksa isian sebelum menyimpan.${missingText}${modelWarning}`,
+      });
     } catch (err) {
       setAiResult({ error: err.message || 'Pesan gagal diproses. Silakan isi jadwal secara manual.' });
     } finally {
