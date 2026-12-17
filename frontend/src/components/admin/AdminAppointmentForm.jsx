@@ -166,7 +166,16 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
       if (extracted.startTime) setStartTime(extracted.startTime);
       if (extracted.endTime) setEndTime(extracted.endTime);
       else if (extracted.startTime && result.source === 'Aturan lokal') setEndTime('');
-      if (extracted.purpose) { setPurpose(extracted.purpose); setServiceId(''); }
+      if (extracted.purpose) {
+        const matchedService = findMatchingService(extracted.purpose, services);
+        if (matchedService) {
+          setServiceId(matchedService.id);
+          setPurpose(matchedService.name);
+        } else {
+          setPurpose(extracted.purpose);
+          setServiceId('');
+        }
+      }
       const missingFields = Array.isArray(result.missingFields) ? result.missingFields : [];
       const modelWarning = result.warning ? ` ${result.warning}` : '';
       const missingText = missingFields.length ? ` Field yang masih perlu dilengkapi: ${missingFields.join(', ')}.` : '';
@@ -208,6 +217,27 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
       setSubmitting(false);
     }
   };
+
+  function normalizeTreatmentName(value) {
+    return String(value || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function findMatchingService(extractedPurpose, services) {
+    const normalizedPurpose = normalizeTreatmentName(extractedPurpose);
+    if (!normalizedPurpose) return null;
+
+    return services.find((service) => {
+      const normalizedName = normalizeTreatmentName(service.name);
+      return normalizedName === normalizedPurpose
+        || normalizedName.includes(normalizedPurpose)
+        || normalizedPurpose.includes(normalizedName);
+    }) || null;
+  }
 
   return (
     <section className="appointment-page shared-appointment-form">
