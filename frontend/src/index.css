@@ -1413,3 +1413,419 @@ textarea {
   .approval-card { align-items: stretch; }
   .agenda-actions { justify-content: flex-start; }
 }
+
+/* Dentalife — shared booking and adjustment schedule (global stylesheet) */
+.visit-schedule {
+  container-type: inline-size;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
+.visit-schedule .visit-hours {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.visit-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.4fr) minmax(0, .8fr) minmax(0, .8fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.visit-fields > * {
+  min-width: 0;
+}
+
+.visit-fields .form-control {
+  height: 40px;
+  min-width: 0;
+}
+
+.visit-duration {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.visit-duration legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+.visit-duration-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  height: 40px;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-canvas);
+}
+
+.visit-duration-choice {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.visit-duration-choice input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.visit-duration-choice span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  padding: 4px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.visit-duration-choice small {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.visit-duration-choice input:checked + span {
+  border: 1px solid var(--sage-primary);
+  background: var(--sage-primary);
+  color: #fff;
+}
+
+.visit-duration-choice input:not(:checked):not(:disabled):hover + span {
+  background: var(--bg-sage-tint);
+}
+
+.visit-duration-choice input:focus-visible + span {
+  outline: 2px solid var(--sage-primary);
+  outline-offset: 2px;
+}
+
+.visit-duration:disabled .visit-duration-choice input {
+  cursor: not-allowed;
+}
+
+.visit-duration:disabled .visit-duration-choice span {
+  opacity: .55;
+}
+
+.visit-slots {
+  border-top: 1px solid var(--border-light);
+  padding-top: 12px;
+  min-width: 0;
+}
+
+.visit-slots-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+
+.visit-slots-heading h3 {
+  font-size: 14px;
+  font-weight: 750;
+  margin: 0 0 4px;
+}
+
+.visit-slots-heading p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.visit-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.visit-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.visit-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  border: 1px solid #cbdcc8;
+  background: #eef4eb;
+}
+
+.visit-dot.selected {
+  border-color: var(--sage-primary);
+  background: var(--sage-primary);
+}
+
+.visit-dot.blocked {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+}
+
+.visit-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
+  gap: 12px;
+}
+
+.visit-period {
+  min-width: 0;
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.visit-period--overtime {
+  grid-column: 1 / -1;
+  background: #fffcf3;
+  border-color: #ecdfba;
+  display: grid;
+  grid-template-columns: minmax(110px, .95fr) minmax(0, 3.05fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.visit-period-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 9px;
+}
+
+.visit-period-heading h4 {
+  font-size: 12px;
+  margin: 0;
+  color: var(--text-main);
+  font-weight: 750;
+}
+
+.visit-period-heading > span {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.visit-period--overtime .visit-period-heading {
+  flex-direction: column;
+  margin: 0;
+}
+
+.visit-period--overtime .visit-period-heading h4 {
+  color: #825900;
+}
+
+.visit-slot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.visit-period--afternoon .visit-slot-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.visit-period--overtime .visit-slot-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.visit-slot {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  min-height: 43px;
+  padding: 6px 3px;
+  border-radius: 8px;
+  border: 1px solid #d2dfce;
+  background: #f3f7f1;
+  color: var(--sage-dark);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background .15s, border-color .15s;
+}
+
+.visit-slot strong {
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  font-weight: 750;
+}
+
+.visit-slot small {
+  display: block;
+  font-size: 10px;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--success-text);
+}
+
+.visit-slot.is-overtime:not(:disabled):not(.is-selected) {
+  background: #fff9e9;
+  border-color: #e9d7a5;
+  color: #70531a;
+}
+
+.visit-slot.is-overtime:not(:disabled):not(.is-selected) small {
+  color: #825900;
+}
+
+.visit-slot:not(:disabled):not(.is-selected):hover {
+  border-color: var(--sage-primary);
+  background: #e7efe5;
+}
+
+.visit-slot.is-selected {
+  background: var(--sage-primary);
+  border-color: var(--sage-primary);
+  color: #fff;
+}
+
+.visit-slot.is-selected small {
+  color: #fff;
+}
+
+.visit-slot:disabled {
+  background: var(--bg-canvas);
+  border-color: var(--border-light);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.visit-slot:disabled small {
+  color: var(--text-muted);
+}
+
+@container (max-width: 890px) {
+  .visit-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .visit-period--morning .visit-slot-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .visit-period--afternoon .visit-slot-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 700px) {
+  .visit-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .visit-period--morning .visit-slot-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .visit-period--overtime {
+    display: block;
+  }
+  .visit-period--overtime .visit-period-heading {
+    flex-direction: row;
+    margin-bottom: 9px;
+  }
+}
+
+@container (max-width: 470px) {
+  .visit-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .visit-period--morning .visit-slot-grid,
+  .visit-period--afternoon .visit-slot-grid,
+  .visit-period--overtime .visit-slot-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .visit-slot {
+    min-height: 44px;
+  }
+}
+
+/* Same schedule picker in the rescheduling dialog. Cancellation keeps its old size. */
+.visit-schedule-embedded {
+  padding: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  background: var(--bg-surface);
+}
+.revision-schedule-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.revision-schedule-toggle input {
+  accent-color: var(--sage-primary);
+}
+.revision-schedule-note {
+  margin: -4px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.revision-reason-panel .reason-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.revision-reason-panel .reason-summary > span:last-child {
+  margin-left: auto;
+}
+@media (max-width: 600px) {
+  .revision-reason-panel .reason-summary > span:last-child {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+/* Compact adjustment dialog, while preserving the same booking controls. */
+.revision-reason-panel .modal-header {
+  margin-bottom: 12px;
+}
+.revision-reason-panel .reason-summary {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+.revision-reason-panel .visit-schedule .alert-box {
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 12px;
+}
+.revision-reason-panel #reason-modal-input {
+  min-height: 70px;
+  resize: vertical;
+}
+.revision-reason-panel .revision-schedule-note {
+  margin: -6px 0 0;
+}

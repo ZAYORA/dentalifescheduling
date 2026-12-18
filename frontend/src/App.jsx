@@ -406,6 +406,7 @@ export default function App() {
       )}
 
       <ReasonPromptModal
+        appointments={appointments}
         target={reasonPromptState.target}
         isRevision={reasonPromptState.mode === 'revision'}
         isOpen={reasonPromptState.open}
@@ -416,7 +417,7 @@ export default function App() {
         }
         subtitle={
           reasonPromptState.mode === 'revision'
-            ? 'Alasan ini akan tampil langsung pada Portal Dokter agar dokter dapat memperbaiki pengajuan.'
+            ? 'Pilih waktu pengganti dan tulis alasan penyesuaian untuk dokter.'
             : 'Pembatalan akan mengosongkan kembali slot praktik dan menampilkan alasan kepada dokter.'
         }
         placeholder={

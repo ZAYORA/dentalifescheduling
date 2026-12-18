@@ -19,7 +19,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { detectConflict, validateAppointmentInput } from '../utils/scheduleUtils.js';
+import { detectConflict, isAllowedAppointmentDuration, validateAppointmentInput } from '../utils/scheduleUtils.js';
 
 // ==========================================
 // NORMALISASI STATUS JANJI TEMU
@@ -465,7 +465,7 @@ export function createFirebaseSchedule({ auth, db }) {
       services = result.docs.map((item) => {
         const d = item.data();
         return { id: item.id, name: d.nama_layanan || d.nama || d.name || d.nama_tindakan || '', active: d.is_active === true, duration: Number(d.durasi_menit) };
-      }).filter((item) => item.active && item.name && Number.isInteger(item.duration) && item.duration > 0);
+      }).filter((item) => item.active && item.name);
       if (result.size && !services.length) warnings.push('Nama layanan belum cocok dengan struktur field database atau layanan tidak aktif.');
     };
     const results = await Promise.allSettled([loadPatients(),loadServices()]);
@@ -554,8 +554,10 @@ export function createFirebaseSchedule({ auth, db }) {
             if (!doctor.exists() || doctor.data()?.is_active === false || (doctorAction && doctor.data()?.id_user && doctor.data().id_user !== account.uid)) throw new Error('Profil dokter tidak valid atau tidak aktif.');
             service = await tx.get(doc(db,'services',schedule.serviceId));
             if (!service.exists() || service.data()?.is_active !== true) throw new Error('Layanan tidak tersedia.');
-            const duration = service.data().durasi_menit;
-            if (!Number.isInteger(duration) || duration <= 0 || minutes(schedule.endTime)-minutes(schedule.startTime) !== duration) throw new Error('Durasi harus sesuai layanan. Pilih ulang layanan dan jam mulai.');
+            // Durasi aktual boleh dipilih: 30, 60, atau 90 menit. Master layanan
+            // hanya memberikan saran awal; data master tidak diubah.
+            const duration = minutes(schedule.endTime) - minutes(schedule.startTime);
+            if (!isAllowedAppointmentDuration(duration)) throw new Error('Pilih durasi kunjungan 30, 60, atau 90 menit.');
             // Perubahan jadwal tidak mengganti identitas atau master pasien lama.
             const patientId = newAppointment ? data.patientId : previous.patientId;
             if (!isNewPatient && !validId(patientId)) throw new Error('Referensi pasien tidak valid.');

@@ -1,16 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, ChevronLeft, Sparkles, Send, Stethoscope, Search, X } from 'lucide-react';
-import { DOCTORS, getLocalDateStr, STANDARD_PRACTICE_SLOTS } from '../../data/seedData';
-import { detectConflict, validateAppointmentInput } from '../../utils/scheduleUtils';
-import { SlotAvailabilityCheck } from '../SlotAvailabilityCheck';
-
-function addDuration(start, duration) {
-  if (!/^\d{2}:\d{2}$/.test(start || '') || !Number.isInteger(duration) || duration <= 0) return '';
-  const [hour, minute] = start.split(':').map(Number);
-  const total = hour * 60 + minute + duration;
-  if (hour > 23 || minute > 59 || total >= 1440) return '';
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-}
+import { CLINIC_INFO, DOCTORS, getLocalDateStr } from '../../data/seedData';
+import { addVisitDuration, appointmentDuration, defaultAppointmentDuration, detectConflict, generatePracticeSlots, isAllowedAppointmentDuration, parseRevisionSchedule, validateAppointmentInput } from '../../utils/scheduleUtils';
+import { VisitSchedulePicker } from './VisitSchedulePicker';
 
 const emptyDetails = { patientId: '', patientType: '', birthDate: '', phone: '', gender: '', allergies: '', address: '', guardianName: '' };
 function detailsOf(item = {}) {
@@ -44,12 +36,22 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
   const [patientMode, setPatientMode] = useState(initialData?.patientId || initialData?.patientRecordNo ? 'existing' : 'new');
   const [chosenDoctorId, setDoctorId] = useState(initialData?.doctorId || DOCTORS[0]?.id || '');
   const doctorId = isDoctor ? doctor.id : chosenDoctorId;
-  const [date, setDate] = useState(initialData?.date || getLocalDateStr());
-  const [defaultSlot] = useState(() => STANDARD_PRACTICE_SLOTS.find((slot) =>
-    !detectConflict({ appointments, doctorId, date, ...slot }).hasConflict
-  ) || STANDARD_PRACTICE_SLOTS[0]);
-  const [startTime, setStartTime] = useState(initialData?.startTime || defaultSlot.startTime);
-  const [endTime, setEndTime] = useState(initialData?.endTime || defaultSlot.endTime);
+  const revisionSchedule = isDoctor && initialData?.status === 'needs_revision' ? parseRevisionSchedule(initialData.revisionReason) : null;
+  const [date, setDate] = useState(revisionSchedule?.date || initialData?.date || getLocalDateStr());
+  const [defaultSlot] = useState(() => {
+    const slots = generatePracticeSlots(30).filter((slot) => slot.endTime <= CLINIC_INFO.practiceEnd);
+    return slots.find((slot) =>
+      !detectConflict({ appointments, doctorId, date, ...slot }).hasConflict
+    ) || slots[0] || { startTime: CLINIC_INFO.practiceStart, endTime: '' };
+  });
+  const [startTime, setStartTime] = useState(revisionSchedule?.startTime || initialData?.startTime || defaultSlot.startTime);
+  const [chosenDuration, setChosenDuration] = useState(() => {
+    if (revisionSchedule) return revisionSchedule.duration;
+    const previousDuration = appointmentDuration(initialData?.startTime, initialData?.endTime);
+    // Janji lama dengan durasi lain harus dikonfirmasi ulang jika diubah.
+    if (isEdit) return isAllowedAppointmentDuration(previousDuration) ? previousDuration : '';
+    return defaultAppointmentDuration(previousDuration);
+  });
   const [purpose, setPurpose] = useState(initialData?.purpose || '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -87,20 +89,14 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
   }, [master.patients, isEdit, selectedPatient]);
   const services = master.services;
   const selectedService = services.find(item => item.id === serviceId);
-  const duration = selectedService?.duration;
-  const expectedEnd = addDuration(startTime, duration);
-  useEffect(() => {
-    if (duration) setEndTime(addDuration(startTime, duration));
-  }, [duration, startTime]);
+  // Durasi aktual ditentukan oleh pilihan pada form, bukan durasi master.
+  const duration = selectedService && isAllowedAppointmentDuration(chosenDuration) ? chosenDuration : null;
+  const endTime = addVisitDuration(startTime, duration);
+  const expectedEnd = endTime;
   useEffect(() => {
     if (selectedService) setPurpose(selectedService.name);
   }, [selectedService]);
-  const durationInvalid = !duration || !expectedEnd || endTime !== expectedEnd;
-  const slotSummary = STANDARD_PRACTICE_SLOTS.map((slot) => {
-    const end = addDuration(slot.startTime, duration);
-    return { startTime: slot.startTime, endTime: end, conflict: detectConflict({ appointments, doctorId, date, startTime: slot.startTime, endTime: end, excludeId: initialData?.id }) };
-  });
-
+  const durationInvalid = !selectedService || !isAllowedAppointmentDuration(duration) || !expectedEnd;
   const conflict = detectConflict({
     appointments, doctorId, date, startTime, endTime, excludeId: initialData?.id,
   });
@@ -164,20 +160,20 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
       if (DOCTORS.some((doctor) => doctor.id === extracted.doctorId)) setDoctorId(extracted.doctorId);
       if (extracted.date) setDate(extracted.date);
       if (extracted.startTime) setStartTime(extracted.startTime);
-      if (extracted.endTime) setEndTime(extracted.endTime);
-      else if (extracted.startTime && result.source === 'Aturan lokal') setEndTime('');
+      const extractedDuration = appointmentDuration(extracted.startTime, extracted.endTime);
+      if (isAllowedAppointmentDuration(extractedDuration)) setChosenDuration(extractedDuration);
       if (extracted.purpose) {
         const matchedService = findMatchingService(extracted.purpose, services);
         if (matchedService) {
           setServiceId(matchedService.id);
           setPurpose(matchedService.name);
-          if (extracted.startTime) {
-            setEndTime(addDuration(extracted.startTime, matchedService.duration));
-          }
+          setChosenDuration(isAllowedAppointmentDuration(extractedDuration)
+            ? extractedDuration
+            : defaultAppointmentDuration(matchedService.duration));
         } else {
           setPurpose(extracted.purpose);
           setServiceId('');
-          setEndTime(extracted.startTime ? '' : endTime);
+          setChosenDuration(defaultAppointmentDuration(extractedDuration));
         }
       }
       const missingFields = Array.isArray(result.missingFields) ? result.missingFields : [];
@@ -196,7 +192,7 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
   const handleSubmit = async (event = {}) => {
     event.preventDefault();
     if (readOnly || !doctorId || submitting || extracting || conflict.hasConflict) return;
-    if (durationInvalid) { setError('Pilih layanan dan jam mulai yang valid.'); return; }
+    if (durationInvalid) { setError('Pilih layanan, durasi 30/60/90 menit, dan jam mulai yang valid.'); return; }
     const check = validateAppointmentInput({ patientName, doctorId, date, startTime, endTime, purpose });
     if (!check.valid) { setError(check.message); return; }
     if (patientMode === 'existing' && !isEdit && !selectedPatient) { setError('Pilih pasien terlebih dahulu.'); return; }
@@ -417,54 +413,20 @@ export function AdminAppointmentForm({ appointments = [], initialData, onClose, 
           </fieldset>}
           <label className="form-group">
             <span className="form-label">Tindakan / Prosedur *</span>
-            {services.length ? <select className="form-control" value={serviceId} required onChange={(event) => {const id = event.target.value; setServiceId(id); setPurpose(services.find((item)=>item.id===id)?.name || '');}}>
+            {services.length ? <select className="form-control" value={serviceId} required onChange={(event) => { const id = event.target.value; const service = services.find((item) => item.id === id); setServiceId(id); setPurpose(service?.name || ''); setChosenDuration(defaultAppointmentDuration(service?.duration)); }}>
               <option value="">Pilih tindakan atau prosedur</option>
               {serviceId && !services.some((item)=>item.id===serviceId) && <option value={serviceId}>{purpose || serviceId} (layanan sebelumnya)</option>}
-              {services.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.duration} menit</option>)}
+              {services.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}
             </select> : <input type="text" className="form-control" value={purpose} placeholder="Contoh: Pembersihan karang gigi" onChange={(event) => { setPurpose(event.target.value); setServiceId(''); }} required />}
           </label>
         </section>
 
-        <section className="card form-section" aria-labelledby="appointment-time-title">
-          <div className="form-section-heading"><h2 id="appointment-time-title">3. Jadwal Kunjungan</h2></div>
-          <div className="appointment-time-grid">
-            <div className="appointment-time-inputs">
-              <label className="form-group">
-                <span className="form-label">Tanggal Kunjungan</span>
-                <input type="date" className="form-control" value={date} onChange={(event) => setDate(event.target.value)} required />
-              </label>
-              <div className="form-row-2">
-                <label className="form-group">
-                  <span className="form-label">Jam Mulai</span>
-                  <input type="time" className="form-control" value={startTime} onChange={(event) => setStartTime(event.target.value)} required />
-                </label>
-                <label className="form-group">
-                  <span className="form-label">Jam Selesai</span>
-                  <input type="time" className="form-control" value={endTime} readOnly required />
-                </label>
-              </div>
-            </div>
-            <div>
-              <div className="form-label">Slot Jam Praktik</div>
-              <div className="appointment-slot-grid">
-                {slotSummary.map((slot) => {
-                  const unavailable = slot.conflict.hasConflict || !date || !slot.endTime;
-                  const selected = startTime === slot.startTime && endTime === slot.endTime && !unavailable;
-                  return (
-                    <button type="button" key={slot.startTime} className={`appointment-slot ${selected ? 'selected' : ''}`}
-                      disabled={unavailable} aria-pressed={selected}
-                      onClick={() => { setStartTime(slot.startTime); setEndTime(slot.endTime); }}>
-                      <strong>{slot.startTime}–{slot.endTime}</strong>
-                      <small>{!slot.endTime ? 'Pilih layanan' : slot.conflict.hasConflict ? 'Tidak tersedia' : selected ? 'Dipilih' : 'Tersedia'}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-          {duration && expectedEnd ? <SlotAvailabilityCheck appointments={appointments} doctorId={doctorId} date={date}
-            startTime={startTime} endTime={endTime} excludeId={initialData?.id} /> : <div className="alert-box info">Pilih layanan terlebih dahulu untuk menentukan durasi dan slot.</div>}
-        </section>
+        <VisitSchedulePicker
+          appointments={appointments} doctorId={doctorId} excludeId={initialData?.id}
+          date={date} onDateChange={setDate} startTime={startTime} onStartTimeChange={setStartTime}
+          chosenDuration={chosenDuration} onDurationChange={setChosenDuration}
+          durationEnabled={Boolean(selectedService)}
+          title="3. Jadwal Kunjungan" />
 
         <section className="card form-section"><label className="form-group"><span className="form-label">4. Catatan Khusus / Keluhan Pasien (Opsional)</span><textarea className="form-control" value={complaint} onChange={(e)=>setComplaint(e.target.value)} placeholder="Tuliskan keluhan utama pasien atau catatan khusus..." /></label></section>
         {isDoctor && <div className="alert-box info">Pengajuan menunggu persetujuan Admin FO sebelum menjadi jadwal terkonfirmasi.</div>}

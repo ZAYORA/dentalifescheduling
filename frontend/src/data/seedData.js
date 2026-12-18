@@ -16,7 +16,8 @@ export const CLINIC_INFO = {
   breakEnd: '13:00',
   breakLabel: 'Jam Istirahat & Sterilisasi Instrumen Medis',
   practiceStart: '09:00',
-  practiceEnd: '17:00',
+  practiceEnd: '18:00',
+  overtimeEnd: '20:00',
 };
 
 // Daftar dokter berasal dari Firestore, bukan data bawaan.
@@ -24,14 +25,17 @@ export const USERS = [];
 export let DOCTORS = [];
 export function setDoctors(items) { DOCTORS = items; }
 
-// Standard 45-menit slot praktik reguler (jeda 12:00-13:00 istirahat & sterilisasi)
-export const STANDARD_PRACTICE_SLOTS = [
-  { startTime: '09:00', endTime: '09:45' },
-  { startTime: '10:00', endTime: '10:45' },
-  { startTime: '11:00', endTime: '11:45' },
-  { startTime: '13:00', endTime: '13:45' },
-  { startTime: '14:00', endTime: '14:45' },
-  { startTime: '15:30', endTime: '16:15' },
-];
+// Kisi kalender praktik 30 menit, termasuk lembur; istirahat tidak dapat dipesan.
+const toMinutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+const toTime = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+const openMinutes = toMinutes(CLINIC_INFO.practiceStart);
+const endMinutes = toMinutes(CLINIC_INFO.overtimeEnd);
+const breakStart = toMinutes(CLINIC_INFO.breakStart);
+const breakEnd = toMinutes(CLINIC_INFO.breakEnd);
+export const STANDARD_PRACTICE_SLOTS = Array.from(
+  { length: Math.floor((endMinutes - openMinutes) / 30) },
+  (_, index) => openMinutes + index * 30
+).filter(start => start + 30 <= breakStart || start >= breakEnd)
+ .map(start => ({ startTime: toTime(start), endTime: toTime(start + 30) }));
 
 export function createInitialAppointments() { return []; }

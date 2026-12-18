@@ -78,6 +78,112 @@ export function timesOverlap(startA, endA, startB, endB) {
   return a1 < b2 && b1 < a2;
 }
 
+// Interval 30 menit dari jam buka hingga batas lembur; durasi dipilih per kunjungan.
+export function generatePracticeSlots(duration, interval = 30, { includeUnavailable = false } = {}) {
+  if (!Number.isInteger(duration) || duration <= 0 ||
+      !Number.isInteger(interval) || interval <= 0) return [];
+  const opening = timeToMinutes(CLINIC_INFO.practiceStart);
+  const regularClosing = timeToMinutes(CLINIC_INFO.practiceEnd);
+  const closing = timeToMinutes(CLINIC_INFO.overtimeEnd);
+  const breakStart = timeToMinutes(CLINIC_INFO.breakStart);
+  const breakEnd = timeToMinutes(CLINIC_INFO.breakEnd);
+  const toTime = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  const slots = [];
+
+  for (let start = opening; start < closing; start += interval) {
+    const finish = start + duration;
+    let reason = '';
+    if (start >= breakStart && start < breakEnd) {
+      reason = 'Istirahat';
+    } else if (finish > closing) {
+      reason = 'Melewati jam tutup';
+    } else if (start < breakEnd && finish > breakStart) {
+      reason = 'Melewati jam istirahat';
+    }
+    if (reason && !includeUnavailable) continue;
+
+    const startTime = toTime(start);
+    const endTime = finish <= closing ? toTime(finish) : '';
+    const slot = { startTime, endTime };
+    // Dalam formulir, opsi yang tidak valid tetap terlihat dan dinonaktifkan.
+    if (includeUnavailable) {
+      slot.reason = reason;
+      slot.isOvertime = start >= regularClosing || finish > regularClosing;
+    }
+    slots.push(slot);
+  }
+  return slots;
+}
+
+function isValidClock(value) {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+// Durasi kunjungan dipilih per janji, bukan dikunci pada durasi master layanan.
+export const APPOINTMENT_DURATIONS = Object.freeze([30, 60, 90]);
+
+export function isAllowedAppointmentDuration(duration) {
+  return APPOINTMENT_DURATIONS.includes(duration);
+}
+
+export function appointmentDuration(startTime, endTime) {
+  if (!isValidClock(startTime) || !isValidClock(endTime)) return NaN;
+  return timeToMinutes(endTime) - timeToMinutes(startTime);
+}
+
+export function defaultAppointmentDuration(preferred) {
+  return isAllowedAppointmentDuration(preferred) ? preferred : 30;
+}
+
+// Shared calculation for both the booking and revision picker.
+export function addVisitDuration(startTime, duration) {
+  if (!isValidClock(startTime) || !isAllowedAppointmentDuration(duration)) return '';
+  const total = timeToMinutes(startTime) + duration;
+  if (total >= 24 * 60) return '';
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function isValidVisitDate(date) {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = parseDateStr(date);
+  return !Number.isNaN(parsed.getTime()) && formatDateStr(parsed) === date;
+}
+
+// Use the existing alasan_penyesuaian field; no Firestore schema migration.
+export function formatRevisionSchedule({ date, startTime, duration }, reason) {
+  const endTime = addVisitDuration(startTime, duration);
+  if (!isValidVisitDate(date) || !isWithinClinicHours(startTime, endTime) ||
+      timesOverlap(startTime, endTime, CLINIC_INFO.breakStart, CLINIC_INFO.breakEnd)) {
+    throw new Error('Usulan jadwal tidak valid.');
+  }
+  const [year, month, day] = date.split('-');
+  return `Usulan jadwal FO: ${day}/${month}/${year} · ${startTime}–${endTime} WIB (${duration} menit).\nAlasan: ${String(reason || '').trim()}`;
+}
+
+// When a doctor edits a returned proposal, prefill the suggested schedule only.
+export function parseRevisionSchedule(reason) {
+  if (typeof reason !== 'string') return null;
+  const match = reason.match(/^Usulan jadwal FO: (\d{2})\/(\d{2})\/(\d{4}) · (\d{2}:\d{2})–(\d{2}:\d{2}) WIB \((30|60|90) menit\)\.(?:\r?\n|$)/);
+  if (!match) return null;
+  const [, day, month, year, startTime, endTime, minutes] = match;
+  const date = `${year}-${month}-${day}`;
+  const duration = Number(minutes);
+  if (!isValidVisitDate(date) || addVisitDuration(startTime, duration) !== endTime ||
+      !isWithinClinicHours(startTime, endTime) ||
+      timesOverlap(startTime, endTime, CLINIC_INFO.breakStart, CLINIC_INFO.breakEnd)) return null;
+  return { date, startTime, endTime, duration };
+}
+
+function isWithinClinicHours(startTime, endTime) {
+  return isValidClock(startTime) && isValidClock(endTime) &&
+    timeToMinutes(startTime) >= timeToMinutes(CLINIC_INFO.practiceStart) &&
+    timeToMinutes(endTime) <= timeToMinutes(CLINIC_INFO.overtimeEnd);
+}
+
+function clinicHoursMessage() {
+  return `Jadwal harus berada dalam rentang ${CLINIC_INFO.practiceStart}–${CLINIC_INFO.overtimeEnd} WIB (jam reguler sampai ${CLINIC_INFO.practiceEnd}, berikutnya lembur).`;
+}
+
 export function validateAppointmentInput({ patientName, doctorId, date, startTime, endTime, purpose }) {
   if (!patientName || !patientName.trim()) {
     return { valid: false, message: 'Nama pasien wajib diisi.' };
@@ -95,6 +201,15 @@ export function validateAppointmentInput({ patientName, doctorId, date, startTim
   const endMin = timeToMinutes(endTime);
   if (Number.isNaN(startMin) || Number.isNaN(endMin) || endMin <= startMin) {
     return { valid: false, message: 'Jam selesai harus lebih lambat daripada jam mulai.' };
+  }
+  if (!isWithinClinicHours(startTime, endTime)) {
+    return { valid: false, message: clinicHoursMessage() };
+  }
+  if (timesOverlap(startTime, endTime, CLINIC_INFO.breakStart, CLINIC_INFO.breakEnd)) {
+    return { valid: false, message: `Jadwal tidak boleh melintasi jam istirahat (${CLINIC_INFO.breakStart}–${CLINIC_INFO.breakEnd} WIB).` };
+  }
+  if (!isAllowedAppointmentDuration(appointmentDuration(startTime, endTime))) {
+    return { valid: false, message: 'Pilih durasi kunjungan 30, 60, atau 90 menit.' };
   }
   if (!purpose || !purpose.trim()) {
     return { valid: false, message: 'Keperluan atau tindakan medis wajib diisi.' };
@@ -115,6 +230,16 @@ export function detectConflict({ appointments, doctorId, date, startTime, endTim
   const endMin = timeToMinutes(endTime);
   if (Number.isNaN(startMin) || Number.isNaN(endMin) || endMin <= startMin) {
     return { hasConflict: false, reason: '', conflictAppointment: null, isBreakConflict: false };
+  }
+
+  // Blokir juga jam manual yang berada di luar jam operasional.
+  if (!isWithinClinicHours(startTime, endTime)) {
+    return {
+      hasConflict: true,
+      isBreakConflict: false,
+      conflictAppointment: null,
+      reason: clinicHoursMessage(),
+    };
   }
 
   // Cek jam istirahat & sterilisasi klinik (12:00 - 13:00)
@@ -295,7 +420,7 @@ export function parseWhatsAppMessageLocal(rawText, doctors, { simulateError = fa
   // Ekstraksi jam (mis. 10.00, 10:00, jam 14)
   const timeMatch = text.match(/(\d{1,2})[:.](\d{2})/);
   let startTime = allowDefaults ? '10:00' : null;
-  let endTime = allowDefaults ? '10:45' : null;
+  let endTime = allowDefaults ? '10:30' : null;
   if (timeMatch) {
     const parsedHours = Number(timeMatch[1]);
     const minutes = Number(timeMatch[2]);
@@ -303,7 +428,7 @@ export function parseWhatsAppMessageLocal(rawText, doctors, { simulateError = fa
       const hours = allowDefaults ? Math.min(16, Math.max(9, parsedHours)) : parsedHours;
       startTime = `${String(hours).padStart(2, '0')}:${timeMatch[2]}`;
       if (allowDefaults) {
-        const endTotal = hours * 60 + minutes + 45;
+        const endTotal = hours * 60 + minutes + 30;
         endTime = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
       }
     }
