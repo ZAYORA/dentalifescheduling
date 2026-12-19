@@ -40,6 +40,7 @@ export function AppLayout({
       icon: ClipboardCheck,
       badge: revisionBadgeCount,
     },
+    { id: 'history', label: 'Riwayat Pasien', icon: UsersRound },
   ];
 
   const adminNav = [

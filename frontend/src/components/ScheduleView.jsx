@@ -272,6 +272,7 @@ export function ScheduleView({
   const today = getLocalDateStr(0);
 
   const [viewMode, setViewMode] = useState('daily'); // 'daily' | 'weekly'
+  const [dailyDisplay, setDailyDisplay] = useState('agenda'); // 'agenda' | 'slots' (dokter terpilih)
   const [selectedDate, setSelectedDate] = useState(today);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'confirmed' | 'pending' | 'cancelled'
   const [doctorFilter, setDoctorFilter] = useState(isAdmin ? 'all' : currentUser.id);
@@ -323,6 +324,32 @@ export function ScheduleView({
     });
   }, [appointments, activeDoctor, selectedDate, statusFilter]);
 
+  // Agenda menjadi tampilan utama saat satu dokter dipilih, untuk admin maupun dokter.
+  // Data diambil dari appointments agar janji di luar jam praktik tetap terlihat.
+  const singleDoctorDailyItems = useMemo(() => {
+    if (!singleDoctorTimeline || !activeDoctor || viewMode !== 'daily') return [];
+    if (dailyDisplay === 'slots') return singleDoctorTimeline.items;
+
+    return appointments
+      .filter((appointment) =>
+        appointment.doctorId === activeDoctor.id &&
+        appointment.date === selectedDate &&
+        (statusFilter === 'all' || appointment.status === statusFilter)
+      )
+      .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
+      .map((appointment) => ({
+        kind: 'appointment',
+        appointment,
+        slotStillFree: appointment.status === 'cancelled' && !detectConflict({
+          appointments,
+          doctorId: appointment.doctorId,
+          date: appointment.date,
+          startTime: appointment.startTime,
+          endTime: appointment.endTime,
+        }).hasConflict,
+      }));
+  }, [appointments, activeDoctor, selectedDate, statusFilter, viewMode, dailyDisplay, singleDoctorTimeline]);
+
   // Untuk mode Harian Admin saat memilih "Semua Dokter"
   const allDoctorsDailyList = useMemo(() => {
     if (!isAdmin || activeDoctor) return [];
@@ -334,6 +361,24 @@ export function ScheduleView({
       })
       .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
   }, [isAdmin, activeDoctor, appointments, selectedDate, statusFilter]);
+
+  const calendarMonthHeader = (
+    <div
+      className="dl-calendar-month"
+      style={{ marginLeft: 0, marginRight: 'auto' }}
+      aria-live="polite"
+    >
+      <div className="dl-calendar-month-icon" aria-hidden="true">
+        <CalendarDays size={20} />
+      </div>
+      <div>
+        <div className="dl-calendar-month-title">{monthYearLabel}</div>
+        <div className="dl-calendar-month-subtitle">
+          {viewMode === 'weekly' ? weekRangeLabel : formatIndonesianDate(selectedDate)}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <section className={inDashboard ? 'calendar-panel' : 'schedule-page'}>
@@ -362,6 +407,7 @@ export function ScheduleView({
               </div>
             </div>
           )}
+          {!inDashboard && calendarMonthHeader}
           <div className="calendar-controls">
             <div className="segmented-control" aria-label="Tampilan jadwal">
               <button type="button" className={`segmented-btn ${viewMode === 'daily' ? 'active' : ''}`}
@@ -389,19 +435,6 @@ export function ScheduleView({
               <button type="button" className="btn btn-soft btn-sm" onClick={() => setSelectedDate(today)}>Hari Ini</button>
             </div>
           </div>
-          {!inDashboard && (
-            <div className="dl-calendar-month" aria-live="polite">
-              <div className="dl-calendar-month-icon" aria-hidden="true">
-                <CalendarDays size={20} />
-              </div>
-              <div>
-                <div className="dl-calendar-month-title">{monthYearLabel}</div>
-                <div className="dl-calendar-month-subtitle">
-                  {viewMode === 'weekly' ? weekRangeLabel : formatIndonesianDate(selectedDate)}
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
         {isAdmin && (
@@ -492,8 +525,32 @@ export function ScheduleView({
               </div>
             </div>
 
+            <div style={{ display: 'flex', flexWrap: 'wrap', marginBottom: 14 }}>
+              <div className="segmented-control" role="group" aria-label="Tampilan agenda harian">
+                <button
+                  type="button"
+                  className={`segmented-btn ${dailyDisplay === 'agenda' ? 'active' : ''}`}
+                  aria-pressed={dailyDisplay === 'agenda'}
+                  onClick={() => setDailyDisplay('agenda')}
+                >
+                  Agenda Pasien
+                </button>
+                <button
+                  type="button"
+                  className={`segmented-btn ${dailyDisplay === 'slots' ? 'active' : ''}`}
+                  aria-pressed={dailyDisplay === 'slots'}
+                  onClick={() => {
+                    setDailyDisplay('slots');
+                    setStatusFilter('all');
+                  }}
+                >
+                  Semua Slot
+                </button>
+              </div>
+            </div>
+
             <div className="slot-list">
-              {singleDoctorTimeline.items.map((item, idx) => {
+              {singleDoctorDailyItems.map((item, idx) => {
                 if (item.kind === 'break') {
                   return (
                     <div key={`break-${idx}`} className="break-banner">
@@ -518,7 +575,7 @@ export function ScheduleView({
                             • Slot Kosong (Tersedia)
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                            Durasi praktik 45 menit siap untuk reservasi pasien.
+                            Durasi praktik {timeToMinutes(item.slot.endTime) - timeToMinutes(item.slot.startTime)} menit siap untuk reservasi pasien.
                           </div>
                         </div>
                       </div>
@@ -555,7 +612,7 @@ export function ScheduleView({
                 );
               })}
 
-              {singleDoctorTimeline.items.length === 0 && (
+              {singleDoctorDailyItems.length === 0 && (
                 <div className="card" style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
                   Tidak ada janji yang cocok dengan filter status pada tanggal ini.
                 </div>

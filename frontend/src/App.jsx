@@ -30,6 +30,8 @@ export default function App() {
   const [appointments, setAppointments] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
   const latestScheduleRead = useRef(0);
+  const currentUserRef = useRef(user);
+  currentUserRef.current = user;
 
   // Toast status (berhasil / gagal / proses)
   const [toasts, setToasts] = useState([]);
@@ -59,18 +61,26 @@ export default function App() {
 
   const refreshAppointments = useCallback(
     async (activeUser = user) => {
-      if (!activeUser || isFirebase || isPreview) return;
+      const isCurrentUser = () => {
+        const current = currentUserRef.current;
+        return current && activeUser &&
+          current.id === activeUser.id &&
+          current.uid === activeUser.uid &&
+          current.role === activeUser.role;
+      };
+      if (isPreview || !isCurrentUser()) return;
       const requestId = ++latestScheduleRead.current;
-      setLoadingData(true);
+      // Firebase sudah punya listener; pembacaan ulang pasca-aksi berjalan di latar belakang.
+      if (!isFirebase) setLoadingData(true);
       try {
         const data = await scheduleService.listAppointments(activeUser);
-        if (requestId === latestScheduleRead.current) setAppointments(data);
+        if (isCurrentUser() && requestId === latestScheduleRead.current) setAppointments(data);
       } catch (err) {
-        if (requestId === latestScheduleRead.current) {
+        if (isCurrentUser() && requestId === latestScheduleRead.current) {
           pushToast('error', 'Gagal Memuat Jadwal', err.message || 'Terjadi kesalahan saat mengambil data.');
         }
       } finally {
-        if (requestId === latestScheduleRead.current) setLoadingData(false);
+        if (isCurrentUser() && requestId === latestScheduleRead.current) setLoadingData(false);
       }
     },
     [user, pushToast]
@@ -97,18 +107,41 @@ export default function App() {
   useEffect(() => {
     if (!user || isPreview) return undefined;
     if (isFirebase) {
+      let active = true;
       setLoadingData(true);
-      return scheduleService.watchFirebaseAppointments(user, (items) => {
+      const stop = scheduleService.watchFirebaseAppointments(user, (items, baseItems) => {
+        if (!active) return;
+        if (baseItems) {
+          // Enrichment yang terlambat tidak boleh menimpa snapshot/read yang lebih baru.
+          const baseById = new Map(baseItems.map((item) => [item.id, item]));
+          const hydratedById = new Map(items.map((item) => [item.id, item]));
+          setAppointments((current) => current.map((item) =>
+            baseById.get(item.id) === item ? hydratedById.get(item.id) || item : item
+          ));
+          return;
+        }
+        latestScheduleRead.current += 1;
         setAppointments(items);
         setLoadingData(false);
       }, (err) => {
+        if (!active) return;
+        latestScheduleRead.current += 1;
         setAppointments([]);
         setLoadingData(false);
         pushToast('error', 'Gagal Memuat Jadwal', err.message);
       });
+      return () => {
+        active = false;
+        latestScheduleRead.current += 1;
+        stop?.();
+      };
     }
     refreshAppointments(user);
-    return scheduleService.subscribeLocalChanges(() => refreshAppointments(user));
+    const stop = scheduleService.subscribeLocalChanges(() => refreshAppointments(user));
+    return () => {
+      latestScheduleRead.current += 1;
+      stop?.();
+    };
   }, [user, refreshAppointments, pushToast]);
 
   useEffect(() => {
@@ -151,6 +184,7 @@ export default function App() {
       pushToast('error', 'Gagal Keluar', err.message);
       return;
     }
+    currentUserRef.current = null;
     latestScheduleRead.current += 1;
     setLoadingData(false);
     setToasts([]);
@@ -165,37 +199,73 @@ export default function App() {
     pushToast('info', 'Keluar Sistem', 'Anda telah keluar dari portal Dentalife.');
   };
 
+  // Terapkan hasil write yang sudah dikonfirmasi Firestore langsung ke state.
+  // Tidak melakukan reload atau getDocs ulang untuk setiap tindakan yang sukses.
+  const applyCommittedAppointment = (result, actor) => {
+    if (!isFirebase || !result?.committedAppointment?.id) return false;
+    const currentUser = currentUserRef.current;
+    if (!currentUser || !actor ||
+        currentUser.id !== actor.id || currentUser.role !== actor.role ||
+        currentUser.uid !== actor.uid) return true;
+
+    const saved = result.committedAppointment;
+    const changes = result.committedFields;
+    latestScheduleRead.current += 1;
+    setAppointments((current) => {
+      const index = current.findIndex((item) => item.id === saved.id);
+      // Jangan tampilkan janji dokter lain apabila janji berpindah dokter.
+      if (actor.role === 'doctor' && saved.doctorId !== actor.id) {
+        return index < 0 ? current : current.filter((item) => item.id !== saved.id);
+      }
+      if (index < 0) return [saved, ...current];
+      return current.map((item, i) => i === index ? { ...item, ...changes } : item);
+    });
+    setLoadingData(false);
+    return true;
+  };
+
+  const syncAfterWrite = (result, actor) => {
+    if (applyCommittedAppointment(result, actor)) return;
+    // Kompatibilitas untuk non-Firebase atau service lama yang belum di-replace.
+    return refreshAppointments(actor);
+  };
+
   // Aksi Dokter: kirim atau perbaiki pengajuan
   const handleDoctorProposalSubmit = async (payload, editId) => {
+    const result = editId
+      ? await scheduleService.updateDoctorProposal(editId, payload, user)
+      : await scheduleService.submitDoctorProposal(payload, user);
+    const sync = syncAfterWrite(result, user);
     if (editId) {
-      await scheduleService.updateDoctorProposal(editId, payload, user);
       pushToast('success', 'Pengajuan Diperbarui', 'Perubahan pengajuan telah dikirim ulang ke Admin FO.');
     } else {
-      await scheduleService.submitDoctorProposal(payload, user);
       pushToast('success', 'Pengajuan Terkirim', 'Pengajuan janji masuk antrean persetujuan Admin FO.');
     }
-    await refreshAppointments(user);
+    if (!isFirebase) await sync;
   };
 
   // Aksi Admin: tambah atau ubah janji
   const handleAdminAppointmentSubmit = async (payload, editId) => {
     if (isPreview) throw new Error('Database belum terhubung. Penyimpanan dinonaktifkan.');
+    const result = editId
+      ? await scheduleService.updateAppointmentByAdmin(editId, payload, user)
+      : await scheduleService.createByAdmin(payload, user);
+    const sync = syncAfterWrite(result, user);
     if (editId) {
-      await scheduleService.updateAppointmentByAdmin(editId, payload, user);
       pushToast('success', 'Janji Diperbarui', 'Perubahan jadwal langsung tersinkron ke dokter.');
     } else {
-      await scheduleService.createByAdmin(payload, user);
       pushToast('success', 'Janji Tersimpan', 'Janji baru tersimpan dengan status Terkonfirmasi.');
     }
-    await refreshAppointments(user);
+    if (!isFirebase) await sync;
   };
 
   // Aksi Admin: setujui pengajuan dokter
   const handleApproveProposal = async (id) => {
     try {
-      await scheduleService.approveProposal(id, user);
+      const result = await scheduleService.approveProposal(id, user);
+      const sync = syncAfterWrite(result, user);
       pushToast('success', 'Pengajuan Disetujui', 'Jadwal berubah menjadi Terkonfirmasi dan muncul di jadwal dokter.');
-      await refreshAppointments(user);
+      if (!isFirebase) await sync;
     } catch (err) {
       pushToast('error', 'Pengajuan Gagal Disetujui', err.message);
     }
@@ -206,15 +276,22 @@ export default function App() {
     const { mode, target } = reasonPromptState;
     if (!target) return;
 
+    let result;
     if (mode === 'revision') {
-      await scheduleService.requestRevision(target.id, reason, user);
+      result = await scheduleService.requestRevision(target.id, reason, user);
+    } else if (mode === 'cancel') {
+      result = await scheduleService.cancelAppointment(target.id, reason, user);
+    } else {
+      return;
+    }
+    const sync = syncAfterWrite(result, user);
+    if (mode === 'revision') {
       pushToast('warning', 'Dikembalikan untuk Penyesuaian', `Catatan dikirim ke dokter terkait pasien ${target.patientName}.`);
     } else if (mode === 'cancel') {
-      await scheduleService.cancelAppointment(target.id, reason, user);
       pushToast('success', 'Janji Dibatalkan', `Slot ${target.startTime}–${target.endTime} kembali tersedia.`);
     }
     setDetailAppointment(null);
-    await refreshAppointments(user);
+    if (!isFirebase) await sync;
   };
 
   const handleOpenDraftWA = async (appointment, useFallbackOnly = false) => {
@@ -315,6 +392,18 @@ export default function App() {
           />
         )}
 
+        {user.role === 'doctor' && activeTab === 'history' && (
+          <PatientHistoryPage
+            currentUser={user}
+            appointments={appointments.filter((item) => item.doctorId === user.id)}
+            query={historyQuery}
+            onQueryChange={setHistoryQuery}
+            onSelectAppointment={(item) => {
+              if (item.doctorId === user.id) setDetailAppointment(item);
+            }}
+          />
+        )}
+
         {user.role === 'admin' && (
           <div hidden={adminModalState.open}>
             {activeTab === 'dashboard' && (
@@ -359,7 +448,7 @@ export default function App() {
               <ClinicAnalyticsPage appointments={appointments} />
             )}
             {activeTab === 'history' && (
-              <PatientHistoryPage appointments={appointments} query={historyQuery} onQueryChange={setHistoryQuery}
+              <PatientHistoryPage currentUser={user} appointments={appointments} query={historyQuery} onQueryChange={setHistoryQuery}
                 onSelectAppointment={setDetailAppointment} />
             )}
           </div>
@@ -375,7 +464,9 @@ export default function App() {
 
       {/* Modals */}
       <AppointmentDetailModal
-        appointment={reasonPromptState.open ? null : detailAppointment}
+        appointment={reasonPromptState.open ? null :
+          appointments.find((item) => item.id === detailAppointment?.id &&
+            (user.role === 'admin' || item.doctorId === user.id)) || null}
         currentUser={user}
         onClose={() => setDetailAppointment(null)}
         onEditByAdmin={(appt) => {

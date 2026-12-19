@@ -201,8 +201,9 @@ function normalizeAppointment(snapshot) {
       '',
 
     date: normalizeDate(
-      data.tanggal_janji ||
+      // Field tanggal ditulis oleh transaksi; tanggal_janji adalah fallback data lama.
       data.tanggal ||
+      data.tanggal_janji ||
       data.date
     ),
 
@@ -230,8 +231,9 @@ function normalizeAppointment(snapshot) {
       '',
 
     status: normalizeStatus(
-      data.status_janji ||
-      data.status
+      // Utamakan field status yang baru ditulis.
+      data.status ||
+      data.status_janji
     ),
 
     createdByRole:
@@ -243,13 +245,13 @@ function normalizeAppointment(snapshot) {
       '',
 
     revisionReason:
-      data.alasan_penyesuaian ||
-      data.revisionReason ||
+      data.alasan_penyesuaian ??
+      data.revisionReason ??
       '',
 
     cancellationReason:
-      data.alasan_batal ||
-      data.cancellationReason ||
+      data.alasan_batal ??
+      data.cancellationReason ??
       '',
 
     createdAt:
@@ -581,6 +583,7 @@ export function createFirebaseSchedule({ auth, db }) {
         }
         const nextStatus = statuses[nextStatuses[action]];
         let patch = { status:nextStatus };
+        let savedPatient = null;
         if (scheduleEdit) {
           const patientName = isNewPatient ? data.patientName : normalizePatient(patient).patientName;
           if (!patientName) throw new Error('Nama pasien pada master kosong.');
@@ -588,14 +591,45 @@ export function createFirebaseSchedule({ auth, db }) {
             tanggal:schedule.date, jam_mulai:schedule.startTime, jam_selesai:schedule.endTime, durasi_menit:minutes(schedule.endTime)-minutes(schedule.startTime),
             catatan_keluhan:clean(data.complaint) };
           if (newAppointment) Object.assign(patch, { id_pasien:patientRef.id, nama_pasien:patientName, id_user_pencatat:account.uid, tanggal_dibuat:serverTimestamp(), pasien_baru:isNewPatient, asal_pencatatan:origin, alasan_batal:'', alasan_penyesuaian:'', catatan_dummy:'' });
-          if (isNewPatient) tx.set(patientRef, { no_rm:`RM-${patientRef.id}`, nama_pasien:patientName, tanggal_lahir:data.birthDate, no_whatsapp:clean(data.phone), jenis_kelamin:data.gender === 'male' ? 'L' : 'P', riwayat_alergi:clean(data.allergies), alamat_domisili:clean(data.address), jenis_pasien:data.patientType === 'child' ? 'anak' : 'dewasa', nama_wali:data.patientType === 'child' ? clean(data.guardianName) : '' });
+          if (isNewPatient) {
+            const newPatientData = { no_rm:`RM-${patientRef.id}`, nama_pasien:patientName, tanggal_lahir:data.birthDate, no_whatsapp:clean(data.phone), jenis_kelamin:data.gender === 'male' ? 'L' : 'P', riwayat_alergi:clean(data.allergies), alamat_domisili:clean(data.address), jenis_pasien:data.patientType === 'child' ? 'anak' : 'dewasa', nama_wali:data.patientType === 'child' ? clean(data.guardianName) : '' };
+            tx.set(patientRef, newPatientData);
+            savedPatient = normalizePatient({ id: patientRef.id, data: () => newPatientData });
+          } else {
+            savedPatient = normalizePatient(patient);
+          }
         }
         if (action === 'revise') patch.alasan_penyesuaian = reason;
         if (['approve','resubmit'].includes(action)) patch.alasan_penyesuaian = '';
         if (action === 'cancel') patch.alasan_batal = reason;
         if (newAppointment) tx.set(reference,patch); else tx.update(reference,patch);
         tx.set(historyRef,{ id_janji:reference.id, id_user:account.uid, aksi:actionNames[action], status_sebelum:previousRaw?.status || '', status_sesudah:nextStatus, keterangan:labels[action], created_at:serverTimestamp() });
-        return { ...previous, ...data, id:reference.id, status:nextStatuses[action] };
+        // Hasil transaksi baru diterima setelah commit sukses. Bentuk record
+        // untuk React dari data yang benar-benar ditulis, bukan payload mentah.
+        const saved = normalizeAppointment({
+          id: reference.id,
+          data: () => ({ ...previousRaw, ...patch }),
+        });
+        const committedFields = {
+          status: saved.status,
+          revisionReason: saved.revisionReason,
+          cancellationReason: saved.cancellationReason,
+        };
+        if (scheduleEdit) {
+          Object.assign(committedFields, savedPatient || {}, {
+            doctorId: saved.doctorId,
+            serviceId: saved.serviceId,
+            date: saved.date,
+            startTime: saved.startTime,
+            endTime: saved.endTime,
+            duration: saved.duration,
+            complaint: saved.complaint,
+            purpose: saved.purpose || service?.data()?.nama_layanan || saved.serviceId || '',
+          });
+        }
+        const committedAppointment = { ...saved, ...committedFields, id: reference.id };
+        // Format lama dipertahankan untuk caller lain.
+        return { ...previous, ...data, id:reference.id, status:nextStatuses[action], committedAppointment, committedFields };
       });
     } catch (error) {
       if (error.code === 'permission-denied') throw new Error('Firestore menolak aksi ini. Periksa Rules untuk appointments, patients, dan appointment_history. Transaksi tidak tersimpan.');
@@ -605,8 +639,7 @@ export function createFirebaseSchedule({ auth, db }) {
 
   // ERD memakai referensi id_pasien dan id_layanan, bukan duplikasi nama.
   // Hanya baca dokumen terkait janji yang diizinkan Rules; tidak mengubah akses.
-  async function listWithNames(snapshot) {
-    const items = list(snapshot);
+  async function loadAppointmentNames(items) {
     const patientIds = [...new Set(items.filter(a => a.patientId && (!a.patientRecordNo || a.patientName.startsWith('ID Pasien:'))).map(a => a.patientId))].filter(validId);
     const serviceIds = [...new Set(items.filter(a => a.serviceId && !a.purpose).map(a => a.serviceId))].filter(validId);
     const people = new Map(); const services = new Map();
@@ -618,12 +651,22 @@ export function createFirebaseSchedule({ auth, db }) {
       }
     };
     await Promise.all([load(patientIds, 'patients', people, normalizePatient), load(serviceIds, 'services', services, snap => snap.data().nama_layanan || '')]);
+    return { people, services };
+  }
+
+  function mergeAppointmentNames(items, people, services) {
     return items.map(a => {
       const person = people.get(a.patientId);
       return { ...a, ...(person || {}), id: a.id, patientId: a.patientId, patientName: person?.patientName || a.patientName,
         patientRecordNo: person?.patientRecordNo || a.patientRecordNo,
         purpose: a.purpose || services.get(a.serviceId) || a.serviceId || '' };
     });
+  }
+
+  async function listWithNames(snapshot) {
+    const items = list(snapshot);
+    const { people, services } = await loadAppointmentNames(items);
+    return mergeAppointmentNames(items, people, services);
   }
 
   // ========================================
@@ -751,9 +794,27 @@ export function createFirebaseSchedule({ auth, db }) {
       );
     },
 
+    // Master tindakan untuk filter riwayat admin/dokter, tanpa membaca master pasien.
+    async listHistoryServices() {
+      const account = auth.currentUser;
+      if (!account) throw new Error('Pengguna belum login.');
+      const verified = await staffProfile(account);
+      if (!['admin', 'doctor'].includes(verified.role)) throw new Error('Akses filter riwayat ditolak.');
+      const snapshot = await getDocs(collection(db, 'services'));
+      if (auth.currentUser?.uid !== account.uid) throw new Error('Sesi pengguna berubah.');
+      return snapshot.docs.map((item) => {
+        const data = item.data();
+        return {
+          id: item.id,
+          name: String(data.nama_layanan || data.nama || data.name || data.nama_tindakan || '').trim(),
+        };
+      }).filter((item) => item.name);
+    },
+
     // MENGAMBIL DATA JANJI TEMU
     async listAppointments(user) {
-      const snapshot = await getDocs(
+      // Refresh eksplisit setelah write harus membaca keadaan server terbaru.
+      const snapshot = await getDocsFromServer(
         appointmentQuery(user)
       );
 
@@ -797,13 +858,32 @@ export function createFirebaseSchedule({ auth, db }) {
     watchAppointments(user, onData, onError) {
       let active = true;
       let revision = 0;
+      let people = new Map();
+      let services = new Map();
       const stop = onSnapshot(appointmentQuery(user), (snapshot) => {
+        if (!active) return;
         const current = ++revision;
-        listWithNames(snapshot).then(items => {
-          if (active && current === revision) onData(items);
+        const items = list(snapshot);
+
+        // Kirim perubahan status/jam/jumlah janji segera, tanpa menunggu seluruh
+        // data master. Nama yang sudah berhasil dibaca digunakan sementara.
+        const baseItems = mergeAppointmentNames(items, people, services);
+        onData(baseItems);
+
+        loadAppointmentNames(items).then((names) => {
+          if (!active || current !== revision) return;
+          people = names.people;
+          services = names.services;
+          // Parameter kedua membuat App hanya menerapkan enrichment jika
+          // state masih berasal dari snapshot ini (bukan hasil read terbaru).
+          onData(mergeAppointmentNames(items, people, services), baseItems);
         }).catch(err => { if (active && current === revision) onError(err); });
-      }, onError);
-      return () => { active = false; stop(); };
+      }, (err) => {
+        if (!active) return;
+        revision += 1;
+        onError(err);
+      });
+      return () => { active = false; revision += 1; stop(); };
     },
 
     loadFormData,

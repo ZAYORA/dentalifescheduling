@@ -747,6 +747,8 @@ textarea {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  text-align: center;
   gap: 6px;
 }
 
@@ -1828,4 +1830,7 @@ textarea {
 }
 .revision-reason-panel .revision-schedule-note {
   margin: -6px 0 0;
+}
+html {
+  scrollbar-gutter: stable;
 }

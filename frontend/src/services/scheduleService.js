@@ -118,6 +118,11 @@ export const scheduleService = {
     return subscribeToFirebase((service) => service.watchAppointments(user, onData, onError), onError);
   },
 
+  async listHistoryServices() {
+    if (firebaseEnabled) return (await firebase()).listHistoryServices();
+    return [];
+  },
+
   async loadAppointmentFormData(user) {
     if (firebaseEnabled) return (await firebase()).loadFormData(user);
     return { patients: [], services: [], warnings: ['Data master Firebase belum terhubung.'] };
