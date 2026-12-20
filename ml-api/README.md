@@ -178,6 +178,51 @@ Konfigurasi deployment cloud (Render) tersedia di **`../render.yaml`**, yang men
 
 ---
 
+## Setup Lokal (Docker + Auto-Restart)
+
+Bagian ini digunakan untuk menjalankan `ml-api` dan `orchestrator` secara lokal di komputer admin klinik agar fitur AI tetap tersedia tanpa harus melakukan setup ulang setiap hari.
+
+### Prasyarat
+- **Docker Desktop** sudah terpasang di Windows.
+- Repositori sudah di-clone ke komputer lokal.
+
+### 1. Aktifkan Auto-Start Docker Desktop
+1. Buka **Docker Desktop** -> **Settings** -> **General**.
+2. Centang **Start Docker Desktop when you sign in to your computer**.
+3. Simpan perubahan.
+
+### 2. Siapkan File `.env` (Di Luar Git)
+Salin file contoh ke `.env` di masing-masing layanan sebelum menjalankan container:
+
+```powershell
+# Di folder ml-api
+Copy-Item .env.example .env
+
+# Di folder orchestrator (jika tersedia .env.example)
+Copy-Item .env.example .env
+
+# ml-api (port 8000)
+cd ml-api
+docker build -t genai-ml-api .
+docker run -d --name genai-ml-api-1 -p 8000:8000 --restart unless-stopped --env-file .env genai-ml-api
+
+# orchestrator (port 8001)
+cd ..\orchestrator
+docker build -t genai-orchestrator .
+docker run -d --name genai-orchestrator-1 -p 8001:8001 --restart unless-stopped --env-file .env genai-orchestrator
+
+- Cek status layanan (health check):
+  - `ml-api`: http://127.0.0.1:8000/health (Swagger: http://127.0.0.1:8000/docs)
+  - `orchestrator`: http://127.0.0.1:8001/health (Swagger: http://127.0.0.1:8001/docs)
+
+# jika nantinya sudah bisa di cek status, maka pada bagian frontend .env.local, jangan gunakan ../health atau ../docs, cukup hingga 8000 atau 8001 saja
+# Pilih salah satu sesuai target integrasi
+
+VITE_API_BASE_URL=[http://127.0.0.1:8000](http://127.0.0.1:8000)
+# VITE_API_BASE_URL=[http://127.0.0.1:8001](http://127.0.0.1:8001)
+
+---
+
 ## Panduan Integrasi Frontend (FS)
 
 1. Untuk autofill formulir janji, panggil `POST /api/v1/extract-booking` pada ML API; setelah admin meninjau dan mengoreksi hasil, panggil `POST /api/website/appointments/evaluate` pada orchestrator untuk menyiapkan draf[cite: 30].
