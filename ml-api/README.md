@@ -109,6 +109,17 @@ Distribusi kelas pada 600 pesan pasien sintetis (dibagi `416 train`, `92 validas
 * **Alasan pemilihan:** TF-IDF + Linear SVM dipilih sebagai model akhir karena menghasilkan performa Macro F1 tertinggi/konsisten pada 6 kelas intent dan ringan dijalankan di FastAPI (`dentalife_intent_model.joblib`)[cite: 22, 30].
 * **Keterbatasan:** skor `1,00` diperoleh pada **92 data uji sintetis**, sehingga belum menggambarkan variasi bahasa, typo, dan kalimat majemuk pada chat pasien nyata Klinik Dentalife[cite: 22].
 
+### Teknik Peningkatan Kinerja Model (Augmentasi Data)
+
+Pada ekstraksi entitas booking (`crf_model.joblib`), tim menerapkan **augmentasi data** pada konfigurasi model akhir **`C. CRF + augmentasi`** untuk memperkaya variasi pola kalimat, nama, tanggal, jam, keperluan, dan dokter dibandingkan data latih awal.
+
+| Konfigurasi Model | Keterangan | F1-Score (Data Uji) | Pengaruh |
+|---|---|---|---|
+| CRF (tanpa augmentasi) | Data latih dasar | *[Isi angka F1 dari notebook]* | Baseline ekstraksi entitas |
+| **C. CRF + augmentasi** | Data latih + augmentasi pola | *[Isi angka F1 dari notebook]* | *[Contoh: Meningkat +X,XX pada entitas langka/variasi kalimat]* |
+
+*(Selain augmentasi, pada tahap serving di `app/entity_extractor.py` ditambahkan lapisan rule-based, normalisasi tanggal/jam, serta peringatan `missing_fields` untuk menangani input ambigu.)*
+
 ### 2. Ekstraksi Entitas Booking
 Model akhir menggunakan backend **`C. CRF + augmentasi`** (`crf_model.joblib`) dengan **6 label** (`PATIENT_NAME`, `DATE`, `OLD_DATE`, `TIME`, `PURPOSE`, `DOCTOR`), dilengkapi lapisan *rule-based*, normalisasi tanggal/jam, dan daftar peringatan di `app/entity_extractor.py`[cite: 30].
 
