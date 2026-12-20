@@ -16,6 +16,58 @@ Sebelumnya, admin Klinik Gigi Dentalife mencatat janji pasien secara manual dari
 
 ---
 
+## Data, Sumber, dan Library
+
+| Item | Sumber / keterangan |
+|---|---|
+| `data-science/data/pesan_pasien_dummy.csv` | Dataset sintetis buatan tim (notebook 01 tim Data Science): 600 pesan, 6 intent, anotasi entitas, kolom `split` (train 416 / validasi 92 / test 92). Bukan pesan pasien nyata. |
+| `data-science/dashboard/janji_bersih.csv` | Data janji dummy (920 janji, 116 batal) untuk model risiko pembatalan. |
+| Gemini API (`google-genai`) | Layanan generatif proprietary untuk draf konfirmasi; kunci API hanya di environment backend. |
+| Library utama | `fastapi`, `uvicorn`, `pydantic`, `scikit-learn==1.6.1` (TF-IDF, LinearSVC, Logistic Regression), `sklearn-crfsuite` (CRF), `joblib`, `pandas`, `numpy`, `google-genai`, `httpx`. Daftar lengkap dan versi: `requirements.txt`. |
+
+## Preprocessing
+
+Fungsi `preprocess_text` (`app/ml/intent.py`) dipakai sama persis saat pelatihan dan saat layanan berjalan:
+
+1. Huruf kecil.
+2. Penyeragaman pola: `a.n` menjadi `atas nama`, `ga jadi` / `gak jadi` menjadi `tidak jadi`, jam `10.30` menjadi `10:30`.
+3. Tanda tanya dipisah menjadi token sendiri; karakter selain huruf, angka, `:` dan `?` diganti spasi.
+4. Normalisasi kata tidak baku memakai kamus 62 entri yang disimpan di artefak model (contoh: `gak` menjadi `tidak`, `tgl` menjadi `tanggal`).
+5. Spasi berlebih dirapikan; teks kosong setelah pembersihan ditolak dengan HTTP 422.
+
+Ekstraksi entitas (`app/entity_extractor.py`) memakai tokenisasi berbasis regex, model CRF, aturan pola untuk tanggal/jam/nama, lalu normalisasi ke tanggal ISO dan jam 24 jam.
+
+## Keseimbangan Kelas
+
+Distribusi 6 intent pada 600 pesan: `buat_janji` 180 (30%), `tanya_ketersediaan` 108 (18%), `tanya_info` 90 (15%), `ubah_jadwal` 90 (15%), `batal_janji` 72 (12%), `lainnya` 60 (10%). Rasio kelas terbesar terhadap terkecil 3:1, sehingga ketidakseimbangannya tergolong ringan. Proporsi tiap kelas relatif sama pada train, validasi, dan test. Tim tidak melakukan resampling atau pembobotan kelas; evaluasi memakai **macro F1** agar kelas kecil tetap diperhitungkan, dan tidak ada kelas yang gagal di data uji (lihat tabel di bawah).
+
+## Evaluasi Model
+
+Perbandingan dua konfigurasi klasifikasi intent dengan fitur, preprocessing, pembagian data, dan metrik yang sama (`eval/evaluate_models.py`):
+
+| Model | Macro F1 validasi | Akurasi validasi | Macro F1 uji | Akurasi uji |
+|---|---|---|---|---|
+| TF-IDF + Logistic Regression | 0,9891 | 0,9891 | 0,9774 | 0,9783 |
+| **TF-IDF + Linear SVM (C=0,5)** | **1,0000** | **1,0000** | **1,0000** | **1,0000** |
+
+Data: 416 pesan latih, 92 validasi, 92 uji; tidak ada kalimat yang sama persis antar-split. Model terkirim (`dentalife_intent_model.joblib`) adalah Linear SVM dan menghasilkan skor yang sama pada data uji.
+
+**Alasan pemilihan:** Linear SVM unggul pada validasi maupun uji dan tetap ringan untuk dijalankan di free tier.
+
+**Keterbatasan:**
+- Data berupa kalimat sintetis buatan tim, sehingga skor 1,00 belum menunjukkan performa pada pesan WhatsApp pasien nyata. Dua dari 92 teks uji identik dengan teks latih setelah normalisasi.
+- Selisih Logistic Regression dan SVM hanya 2 pesan dari 92, sehingga perbedaannya belum tentu bermakna.
+- Evaluasi ekstraksi entitas (F1 CRF dan akurasi per field alur `extract()`) dijalankan oleh skrip yang sama dan disimpan di `eval/hasil_evaluasi.json`.
+
+Model risiko pembatalan (Logistic Regression, fitur `pasien_baru` dan `lead_time_hari`): AUC 0,686, PR-AUC 0,367, Brier 0,092 pada data uji periode mulai 14 November 2026 (hanya 21 janji batal). Detail perbandingan dengan Random Forest ada di `data-science/notebooks/03_model_prediksi_pembatalan.ipynb`.
+
+Menjalankan ulang evaluasi, dari folder `ml-api` (virtualenv dari `requirements.txt`):
+
+```sh
+python eval/evaluate_models.py
+
+----
+
 ## Struktur Folder dan Kegunaan File
 
 ### Root `ml-api/`
