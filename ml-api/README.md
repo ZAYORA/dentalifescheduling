@@ -16,58 +16,6 @@ Sebelumnya, admin Klinik Gigi Dentalife mencatat janji pasien secara manual dari
 
 ---
 
-## Data, Sumber, dan Library
-
-| Item | Sumber / keterangan |
-|---|---|
-| `data-science/data/pesan_pasien_dummy.csv` | Dataset sintetis buatan tim (notebook 01 tim Data Science): 600 pesan, 6 intent, anotasi entitas, kolom `split` (train 416 / validasi 92 / test 92). Bukan pesan pasien nyata. |
-| `data-science/dashboard/janji_bersih.csv` | Data janji dummy (920 janji, 116 batal) untuk model risiko pembatalan. |
-| Gemini API (`google-genai`) | Layanan generatif proprietary untuk draf konfirmasi; kunci API hanya di environment backend. |
-| Library utama | `fastapi`, `uvicorn`, `pydantic`, `scikit-learn==1.6.1` (TF-IDF, LinearSVC, Logistic Regression), `sklearn-crfsuite` (CRF), `joblib`, `pandas`, `numpy`, `google-genai`, `httpx`. Daftar lengkap dan versi: `requirements.txt`. |
-
-## Preprocessing
-
-Fungsi `preprocess_text` (`app/ml/intent.py`) dipakai sama persis saat pelatihan dan saat layanan berjalan:
-
-1. Huruf kecil.
-2. Penyeragaman pola: `a.n` menjadi `atas nama`, `ga jadi` / `gak jadi` menjadi `tidak jadi`, jam `10.30` menjadi `10:30`.
-3. Tanda tanya dipisah menjadi token sendiri; karakter selain huruf, angka, `:` dan `?` diganti spasi.
-4. Normalisasi kata tidak baku memakai kamus 62 entri yang disimpan di artefak model (contoh: `gak` menjadi `tidak`, `tgl` menjadi `tanggal`).
-5. Spasi berlebih dirapikan; teks kosong setelah pembersihan ditolak dengan HTTP 422.
-
-Ekstraksi entitas (`app/entity_extractor.py`) memakai tokenisasi berbasis regex, model CRF, aturan pola untuk tanggal/jam/nama, lalu normalisasi ke tanggal ISO dan jam 24 jam.
-
-## Keseimbangan Kelas
-
-Distribusi 6 intent pada 600 pesan: `buat_janji` 180 (30%), `tanya_ketersediaan` 108 (18%), `tanya_info` 90 (15%), `ubah_jadwal` 90 (15%), `batal_janji` 72 (12%), `lainnya` 60 (10%). Rasio kelas terbesar terhadap terkecil 3:1, sehingga ketidakseimbangannya tergolong ringan. Proporsi tiap kelas relatif sama pada train, validasi, dan test. Tim tidak melakukan resampling atau pembobotan kelas; evaluasi memakai **macro F1** agar kelas kecil tetap diperhitungkan, dan tidak ada kelas yang gagal di data uji (lihat tabel di bawah).
-
-## Evaluasi Model
-
-Perbandingan dua konfigurasi klasifikasi intent dengan fitur, preprocessing, pembagian data, dan metrik yang sama (`eval/evaluate_models.py`):
-
-| Model | Macro F1 validasi | Akurasi validasi | Macro F1 uji | Akurasi uji |
-|---|---|---|---|---|
-| TF-IDF + Logistic Regression | 0,9891 | 0,9891 | 0,9774 | 0,9783 |
-| **TF-IDF + Linear SVM (C=0,5)** | **1,0000** | **1,0000** | **1,0000** | **1,0000** |
-
-Data: 416 pesan latih, 92 validasi, 92 uji; tidak ada kalimat yang sama persis antar-split. Model terkirim (`dentalife_intent_model.joblib`) adalah Linear SVM dan menghasilkan skor yang sama pada data uji.
-
-**Alasan pemilihan:** Linear SVM unggul pada validasi maupun uji dan tetap ringan untuk dijalankan di free tier.
-
-**Keterbatasan:**
-- Data berupa kalimat sintetis buatan tim, sehingga skor 1,00 belum menunjukkan performa pada pesan WhatsApp pasien nyata. Dua dari 92 teks uji identik dengan teks latih setelah normalisasi.
-- Selisih Logistic Regression dan SVM hanya 2 pesan dari 92, sehingga perbedaannya belum tentu bermakna.
-- Evaluasi ekstraksi entitas (F1 CRF dan akurasi per field alur `extract()`) dijalankan oleh skrip yang sama dan disimpan di `eval/hasil_evaluasi.json`.
-
-Model risiko pembatalan (Logistic Regression, fitur `pasien_baru` dan `lead_time_hari`): AUC 0,686, PR-AUC 0,367, Brier 0,092 pada data uji periode mulai 14 November 2026 (hanya 21 janji batal). Detail perbandingan dengan Random Forest ada di `data-science/notebooks/03_model_prediksi_pembatalan.ipynb`.
-
-Menjalankan ulang evaluasi, dari folder `ml-api` (virtualenv dari `requirements.txt`):
-
-```sh
-python eval/evaluate_models.py
-
-----
-
 ## Struktur Folder dan Kegunaan File
 
 ### Root `ml-api/`
@@ -166,3 +114,297 @@ Input: `Budi Santoso`, `2026-12-18`, `10:00`, `drg. Siti Rahmawati`, `Scaling`, 
   "kode_peringatan": "tidak_dikonfigurasi",
   "peringatan": "Layanan AI belum dikonfigurasi, jadi draf dibuat dengan templat standar. Hubungi pengelola sistem bila ingin memakai versi AI."
 }
+```
+
+### Pengujian draf
+
+`app/test_penanganan_error.py` dan `tests/test_api.py` (total 44 tes lulus) mencakup: kuota habis, timeout, error layanan, 5xx dari Google, layanan belum dikonfigurasi, draf tidak sesuai data, prompt tegas untuk risiko tinggi tanpa kata "risiko", validasi input (nama kosong, format tanggal/jam salah, karakter berbahaya, body kosong atau bukan JSON), dan kegagalan model risiko (draf tetap dibuat).
+
+---
+
+## Sumber Data, Library, dan API
+
+### Sumber Data
+Seluruh dataset yang digunakan bersifat **dummy/sintetis** buatan tim (bukan data operasional nyata Klinik Dentalife):
+* `../data-science/data/pesan_pasien_dummy.csv` — **600 pesan pasien sintetis** untuk pelatihan dan evaluasi model klasifikasi intent (`416 latih`, `92 validasi`, `92 uji`).
+* `../data-science/data/janji_dummy.csv` & `../data-science/dashboard/janji_bersih.csv` — **1.002 janji dummy** (periode 1 Sep – 19 Des 2026; analisis Data Science memakai sampai 2 Des, sisanya untuk skor risiko); **920 janji bersih** tanpa bentrok sengaja (116 batal) digunakan pada model risiko pembatalan.
+
+### Library & API Eksternal
+* **Web & Validasi:** FastAPI, Uvicorn, Pydantic, python-dotenv, httpx, requests.
+* **Machine Learning & NLP:** `scikit-learn==1.6.1`, `sklearn-crfsuite==0.5.0`, `joblib==1.6.0`, `numpy`, `pandas`.
+* **AI Generatif:** Google GenAI SDK (`google-genai`) mengakses model proprietary **Gemini** menggunakan `GEMINI_API_KEY` di sisi server.
+
+---
+
+## Evaluasi dan Perbandingan Model
+
+Seluruh angka di bagian ini dapat direproduksi dengan `python eval/evaluate_models.py` (hasil tersimpan di `eval/hasil_evaluasi.json`). Skrip memakai pembagian `split` yang sama dengan pelatihan, yaitu `train` / `validasi` / `test` pada `pesan_pasien_dummy.csv`.
+
+### 1. Klasifikasi Intent (`pesan_pasien_dummy.csv`, 6 kelas)
+
+Data dibagi menjadi **416 latih, 92 validasi, dan 92 uji**. Kolom `split` tetap, dan model hanya dilatih pada data latih. Kedua model memakai preprocessing yang sama (lihat bagian *Preprocessing Teks*) dan vektorisasi TF-IDF yang sama (`sublinear_tf=True`).
+
+**Perbandingan model (metrik sama: Macro F1 dan akurasi):**
+
+| Model | Macro F1 validasi | Macro F1 uji | Akurasi uji | Status |
+|---|---:|---:|---:|---|
+| TF-IDF + Logistic Regression (`max_iter=1000`) | 0,9891 | 0,9774 | 0,9783 | Pembanding |
+| **TF-IDF + Linear SVM (`C=0.5`)** | **1,0000** | **1,0000** | **1,0000** | **Dipilih** |
+
+* **Alasan pemilihan:** Linear SVM unggul pada data validasi (dipakai untuk memilih) maupun data uji, dan ringan dijalankan di FastAPI. Selisihnya kecil (sekitar 2 dari 92 pesan uji), sehingga perbedaan kedua model tidak boleh dibaca sebagai perbedaan besar.
+* **Keterbatasan:** skor 1,00 diperoleh pada 92 pesan **sintetis yang dibangun dari template** (`01_data_dummy_capstone.ipynb`, bagian B), jadi pola kalimatnya mirip antar-split. Skor ini belum menggambarkan typo, singkatan, dan kalimat majemuk pada chat pasien nyata.
+
+### Preprocessing Teks
+
+Fungsi `preprocess_text` (`app/ml/intent.py`) dipakai sama persis saat pelatihan dan saat serving. Langkahnya:
+
+1. Ubah ke huruf kecil (*case folding*).
+2. Ganti pola khusus: `a.n` menjadi `atas nama`; `ga jadi` / `gak jadi` menjadi `tidak jadi`.
+3. Samakan format jam: `19.30` menjadi `19:30`.
+4. Beri spasi pada tanda tanya, lalu buang karakter selain huruf, angka, `:` dan `?`.
+5. Pecah menjadi token, lalu normalisasi singkatan dan bahasa chat memakai kamus (`kamus_normalisasi`, mis. `tgl` menjadi `tanggal`, `gak` menjadi `tidak`, `dr` menjadi `dokter`).
+6. Gabungkan kembali dan rapikan spasi.
+
+### Pemeriksaan Keseimbangan Kelas (`pesan_pasien_dummy.csv`)
+
+Distribusi kelas pada 600 pesan pasien sintetis bersifat **tidak seimbang ringan hingga sedang**, dengan rasio kelas terbanyak dibanding tersedikit **3 : 1** (`180` vs `60`):
+
+| Intent | Train | Validasi | Test | Total | Persentase |
+|---|---:|---:|---:|---:|---:|
+| `buat_janji` | 125 | 28 | 27 | 180 | 30,0% |
+| `tanya_ketersediaan` | 75 | 16 | 17 | 108 | 18,0% |
+| `tanya_info` | 62 | 14 | 14 | 90 | 15,0% |
+| `ubah_jadwal` | 62 | 14 | 14 | 90 | 15,0% |
+| `batal_janji` | 50 | 11 | 11 | 72 | 12,0% |
+| `lainnya` | 42 | 9 | 9 | 60 | 10,0% |
+| **Total** | **416** | **92** | **92** | **600** | **100,0%** |
+
+**Penanganan:**
+* Proporsi tiap kelas dipertahankan konsisten di ketiga split agar kelas minoritas (`lainnya` dan `batal_janji`) tetap terwakili pada evaluasi.
+* Evaluasi memakai **Macro F1-Score** (bukan hanya akurasi), karena Macro F1 memberi bobot sama untuk setiap kelas.
+* Rasio 3 : 1 dinilai tidak cukup ekstrem untuk resampling, sehingga tidak dilakukan oversampling atau undersampling.
+
+### 2. Ekstraksi Entitas Booking
+
+Model akhir menggunakan backend **`C. CRF + augmentasi`** (`crf_model.joblib`) dengan **6 label** (`PATIENT_NAME`, `DATE`, `OLD_DATE`, `TIME`, `PURPOSE`, `DOCTOR`), dilengkapi lapisan *rule-based*, normalisasi tanggal/jam, dan daftar peringatan di `app/entity_extractor.py`.
+
+Hasil pada 92 pesan uji (`python eval/evaluate_models.py`):
+
+| Evaluasi | Hasil |
+|---|---|
+| Model CRF saja, kecocokan span persis | F1 mikro **1,00** untuk semua label |
+| Alur serving penuh `extract()`, akurasi per field (tingkat pesan) | `nama_pasien` 0,967; `tanggal` 0,978; `tanggal_lama` 0,957; `jam` 1,000; `keperluan` 1,000; `dokter` 0,957 |
+
+* Evaluasi kedua lebih ketat dan lebih mendekati pemakaian nyata, karena pesan tanpa entitas pun harus menghasilkan field kosong. Kesalahan yang tersisa berupa nama pasien palsu pada pesan tanpa nama (mis. kata "kabari", "demam"), serta tanggal yang tertukar antara `DATE` dan `OLD_DATE` pada pesan ubah jadwal. Karena itu hasil ekstraksi selalu ditampilkan sebagai **saran** yang ditinjau admin.
+* Skor CRF 1,00 pada data uji sintetis perlu dibaca hati-hati karena pesan dibuat dari template yang sama dengan data latih.
+
+### Teknik Peningkatan Kinerja Model (Augmentasi Data)
+
+Konfigurasi akhir `C. CRF + augmentasi` melatih CRF dengan data latih yang diperkaya variasi pola kalimat, nama, tanggal, jam, keperluan, dan dokter. Pada tahap serving ditambahkan lapisan aturan, normalisasi tanggal/jam, dan peringatan `missing_fields` untuk input ambigu.
+
+| Konfigurasi | F1 data uji | Pengaruh |
+|---|---|---|
+| CRF tanpa augmentasi | _TODO tim AE: isi dari notebook pelatihan di Colab_ | Baseline |
+| **C. CRF + augmentasi** | 1,00 (F1 mikro, span persis; lihat tabel di atas) | _TODO tim AE: tulis selisih terhadap baseline_ |
+
+> **TODO tim AE (wajib diisi agar butir "pengaruh teknik peningkatan kinerja" di checklist valid):** notebook pelatihan CRF dan datanya augmentasi tidak ada di repositori ini, sehingga baseline tanpa augmentasi tidak dapat dihitung ulang dari sini. Isi dua sel di atas dari notebook Colab dan unggah notebook ke folder `ml-api/notebooks/`. Jika angkanya tidak tersedia, hapus centang butir tersebut di checklist.
+
+### 3. Model Risiko Pembatalan (`janji_bersih.csv`, 920 janji, 116 batal)
+
+Model dilatih oleh tim Data Science (`data-science/notebooks/03_model_prediksi_pembatalan.ipynb`) dan hanya disajikan oleh ML API. Evaluasi pada data uji periode `>= 2026-11-14` memakai **Logistic Regression (fitur `pasien_baru` dan `lead_time_hari`)**, dipilih dari 7 konfigurasi (Logistic Regression dan Random Forest dengan tiga set fitur, ditambah satu varian `class_weight`):
+* **AUC:** `0.686`
+* **PR-AUC:** `0.367`
+* **Brier Score:** `0.092`
+* **Ambang kategori:** `Tinggi >= 0.173`, `Sedang >= 0.0998`, `Rendah < 0.0998`.
+
+Skor dipakai untuk menentukan nada draf konfirmasi (lebih tegas untuk risiko `Tinggi`) dan sebagai prioritas konfirmasi ulang, bukan sebagai kepastian pembatalan.
+
+---
+
+## Endpoint ML API
+
+Alamat lokal default: `http://127.0.0.1:8000`. Dokumentasi interaktif (Swagger) tersedia di `/docs`.
+
+| Method & Path | Fungsi | Catatan Kontrak |
+|---|---|---|
+| `GET /health` | Status service dan status muat model (`intent_model`, `cancel_risk_model`, `entity_extractor`). | `true` berarti komponen berhasil dimuat. |
+| `POST /predict-intent` | Klasifikasi intent pesan. | Request: `{"text": "..."}`. Respons: `intent`, `confidence`, `input_bersih`, `model_name`. |
+| `POST /predict-cancel-risk` | Estimasi probabilitas pembatalan. | Wajib: `pasien_baru`, `lead_time_hari` (0–365), `jam_mulai` (`HH:MM`), `hari`, `keperluan`. Respons: `skor` (0–1), `kategori`. |
+| `POST /generate-confirmation` | Membuat draf konfirmasi untuk ditinjau admin. | Wajib: `nama_pasien`, `tanggal` (ISO), `jam_mulai`, `nama_dokter`, `keperluan`. Respons menyertakan `draft`, `sumber` (`llm`/`template`), `pengiriman: "manual"`, `pesan_dikirim: false`. |
+| `POST /api/v1/extract-booking` | Ekstraksi data janji dari teks bebas. | Request: `text` (1–3.000 karakter), `message_datetime` (opsional, ISO 8601). Respons: `intent`, `entities`, `normalisasi`, `form`, `missing_fields`, `isi_form_otomatis`, `status`, `peringatan`. |
+
+Contoh request `POST /api/v1/extract-booking`:
+
+```json
+{
+  "text": "Nama saya Budi Santoso, saya ingin scaling besok pukul 10 pagi",
+  "message_datetime": "2026-12-17T09:00:00+07:00"
+}
+```
+
+* Input tidak valid mengembalikan **HTTP 422** dengan struktur `error`, `pesan`, dan `detail` berbahasa Indonesia.
+* Error internal mengembalikan **HTTP 500** dengan pesan generik.
+* Saat Gemini gagal/timeout/kuota habis, `/generate-confirmation` tetap mengembalikan **HTTP 200** dengan `sumber: "template"`, `kode_peringatan`, dan `peringatan`.
+
+---
+
+## Layanan Online
+
+| Layanan | URL | Cek |
+|---|---|---|
+| ML API (Render) | _TODO tim: isi URL Render_ | `GET /health`, dokumentasi `/docs` |
+| Orchestrator (Render) | _TODO tim: isi URL Render_ | `GET /health`, dokumentasi `/docs` |
+
+Layanan gratis Render dapat tertidur setelah tidak dipakai; panggil `/health` beberapa menit sebelum demo. Pastikan URL aplikasi web (Vercel) terdaftar di `CORS_ORIGINS` pada kedua layanan.
+
+---
+
+## Konfigurasi
+
+Salin `.env.example` menjadi `.env`, lalu isi:
+
+```env
+GEMINI_API_KEY=isi_api_key
+GEMINI_MODEL=nama-model-gemini
+KLINIK_NAMA=Klinik Dentalife
+LLM_TIMEOUT_MS=8000
+```
+
+API key hanya disimpan di backend (`.env` lokal atau environment Render). Jangan commit ke Git dan jangan kirim ke kode browser. Prompt dapat dibangun ulang dengan `python build_gen_ai_prompt_pack.py`.
+
+---
+
+## Menjalankan Lokal & Pengujian
+
+Dari direktori `ml-api` dengan virtual environment Python aktif:
+
+```powershell
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Menjalankan tes internal ML API (**44 tes lulus** dengan dependensi terkunci di `requirements.txt`):
+
+```powershell
+python -m pytest tests/test_api.py app/test_penanganan_error.py -q
+```
+
+> Gunakan `scikit-learn==1.6.1` (versi saat model dilatih). Dengan versi lain artefak `.joblib` dapat gagal dimuat dan sebagian tes gagal.
+
+Mengulang evaluasi model: `python eval/evaluate_models.py`.
+
+Konfigurasi deployment cloud (Render) tersedia di **`../render.yaml`**, yang mendefinisikan layanan `dentalife-ml-api` dan `dentalife-orchestrator` beserta environment variable (`GEMINI_API_KEY`, `GEMINI_MODEL`, `KLINIK_NAMA`, `LLM_TIMEOUT_MS`, `ML_API_TIMEOUT`, `CORS_ORIGINS`). Pastikan `ML_API_TIMEOUT` di orchestrator lebih besar daripada `LLM_TIMEOUT_MS` di ML API agar fallback templat sempat dikirim.
+
+---
+
+## Panduan Integrasi Frontend (FS)
+
+1. Untuk autofill formulir janji, panggil `POST /api/v1/extract-booking` pada ML API; setelah admin meninjau dan mengoreksi hasil, panggil `POST /api/website/appointments/evaluate` pada orchestrator untuk menyiapkan draf.
+2. Perlakukan hasil ekstraksi sebagai **saran**, bukan konfirmasi otomatis; selalu tampilkan `missing_fields` dan `peringatan` (termasuk tanggal/jam ambigu atau dokter di luar daftar).
+3. Sediakan tombol salin draf dan keterangan bahwa pesan dikirim **manual** oleh admin melalui WhatsApp; jangan menampilkan status “terkirim” otomatis.
+4. Tangani respons HTTP 422 menggunakan `pesan`/`detail`, dan sediakan opsi coba lagi untuk error 5xx/timeout.
+5. Daftarkan origin frontend yang sesuai pada `CORS_ORIGINS` dan jangan menyimpan `GEMINI_API_KEY` di frontend.
+
+---
+
+# Paket Gen AI Dentalife
+
+Dokumen ini menjelaskan fitur AI generatif (draf pesan konfirmasi) dan bagian pendukungnya. Untuk model klasifikasi, evaluasi, dan daftar endpoint, lihat [`README.md`](README.md).
+
+## Ringkasan
+
+Website Dentalife memakai **Gemini** melalui backend ML API untuk menyusun draf konfirmasi janji yang dapat disalin admin ke WhatsApp. Sistem **tidak terhubung ke WhatsApp**, tidak menerima webhook, dan tidak mengirim pesan; admin meninjau, menyalin, lalu mengirim secara manual.
+
+Artefak `models/gen_ai_prompt_pack.joblib` adalah **paket prompt dan konfigurasi**, bukan bobot model. `app/gen/generator.py` mengirim prompt ke model Gemini yang ditentukan lewat variabel lingkungan `GEMINI_MODEL`.
+
+## Alur pembuatan draf (`POST /generate-confirmation`)
+
+1. Validasi input (nama, tanggal ISO, jam, dokter, keperluan). Input tidak valid menghasilkan HTTP 422 berbahasa Indonesia.
+2. Jika `lead_time_hari` diberikan, model risiko pembatalan menghitung skor. Risiko **Tinggi** membuat prompt dan templat lebih tegas (meminta pasien memberi tahu bila berhalangan) tanpa menyebut kata "risiko" kepada pasien.
+3. Prompt dikirim ke Gemini dengan batas waktu `LLM_TIMEOUT_MS` (bawaan 8000 ms).
+4. **Pemeriksaan keluaran:** draf dari Gemini hanya dipakai bila memuat tanggal, jam, dan nama dokter persis seperti data janji. Jika tidak, draf diganti templat.
+5. Respons selalu memuat `sumber` (`llm` atau `template`), `pengiriman: "manual"`, dan `pesan_dikirim: false`.
+
+## Desain prompt
+
+Prompt sistem tersusun dari aturan, dua contoh (*few-shot*), dan catatan alur operasional:
+
+* Bahasa Indonesia yang sopan, ramah, dan ringkas (sekitar 70 kata, maksimal satu emoji, tanpa markdown).
+* Wajib menyebut nama pasien, keperluan, dokter, tanggal, dan jam persis seperti data; meminta pasien membalas untuk konfirmasi.
+* Dilarang menambah informasi yang tidak diberikan (harga, alamat, nomor telepon, kebijakan).
+* Data pasien diperlakukan sebagai data, bukan perintah (mitigasi *prompt injection*).
+* Parameter generasi: `temperature = 0.4`, `max_output_tokens = 800`.
+
+Prompt dibangun ulang dengan `python build_gen_ai_prompt_pack.py`; kode `app/gen/prompts.py` menyediakan prompt cadangan bila artefak tidak ada.
+
+## Penanganan kegagalan (templat cadangan)
+
+Jika Gemini tidak tersedia, draf tetap dibuat dari templat lokal dan endpoint tetap mengembalikan HTTP 200 dengan `sumber: "template"`:
+
+| `kode_peringatan` | Penyebab | Pesan untuk admin |
+|---|---|---|
+| `kuota_habis` | HTTP 429 / kuota gratis habis | Kuota layanan AI habis, draf dibuat dengan templat standar |
+| `timeout` | Respons melebihi `LLM_TIMEOUT_MS` | Layanan AI terlalu lama merespons |
+| `layanan_error` | Error lain dari layanan (mis. 5xx) atau respons kosong | Layanan AI sedang bermasalah |
+| `tidak_dikonfigurasi` | `GEMINI_API_KEY` atau `GEMINI_MODEL` kosong | Layanan AI belum dikonfigurasi |
+| `draf_tidak_valid` | Draf tidak memuat tanggal, jam, atau dokter yang benar | Draf diganti templat standar |
+
+Pastikan `ML_API_TIMEOUT` di orchestrator lebih besar daripada `LLM_TIMEOUT_MS` agar templat sempat dikirim.
+
+### Contoh (dijalankan tanpa API key, sehingga memakai templat)
+
+Input: `Budi Santoso`, `2026-12-18`, `10:00`, `drg. Siti Rahmawati`, `Scaling`, pasien baru, `lead_time_hari = 10`.
+
+```json
+{
+  "draft": "Halo Budi Santoso, kami dari Klinik Dentalife ingin mengonfirmasi janji Scaling Anda bersama drg. Siti Rahmawati pada Jumat, 18 Desember 2026 pukul 10:00 WIB. Mohon balas pesan ini untuk mengonfirmasi kehadiran Anda. Jika Anda berhalangan hadir, mohon beri tahu kami agar jadwal dapat diatur ulang. Terima kasih.",
+  "sumber": "template",
+  "skor_risiko": 0.247,
+  "kategori_risiko": "Tinggi",
+  "kode_peringatan": "tidak_dikonfigurasi",
+  "peringatan": "Layanan AI belum dikonfigurasi, jadi draf dibuat dengan templat standar. Hubungi pengelola sistem bila ingin memakai versi AI."
+}
+```
+
+## Pengujian
+
+`app/test_penanganan_error.py` dan `tests/test_api.py` (total 44 tes lulus) mencakup: kuota habis, timeout, error layanan, 5xx dari Google, layanan belum dikonfigurasi, draf tidak sesuai data, prompt tegas untuk risiko tinggi tanpa kata "risiko", validasi input (nama kosong, format tanggal/jam salah, karakter berbahaya, body kosong atau bukan JSON), dan kegagalan model risiko (draf tetap dibuat).
+
+## Berkas
+
+- `build_gen_ai_prompt_pack.py`: pembangun artefak `.joblib`.
+- `models/gen_ai_prompt_pack.joblib`: prompt sistem, contoh, dan parameter generasi.
+- `app/gen/generator.py`: pemanggilan Gemini, pemeriksaan keluaran, dan templat cadangan.
+- `app/gen/prompts.py`: pemuat artefak dan pembentuk prompt pengguna.
+- `app/entity_extractor.py` dan `models/crf_model.joblib`: ekstraksi entitas untuk permintaan booking (`POST /api/v1/extract-booking`; pesan di atas 200 karakter diproses per kalimat, batas 3.000 karakter).
+- `models/config.json`: backend ekstraksi, daftar dokter, dan normalisasi keperluan.
+- `.env.example`: contoh konfigurasi.
+
+## Konfigurasi
+
+Salin `.env.example` menjadi `.env`, lalu isi:
+
+```env
+GEMINI_API_KEY=isi_api_key
+GEMINI_MODEL=nama-model-gemini
+KLINIK_NAMA=Klinik Dentalife
+LLM_TIMEOUT_MS=8000
+```
+
+API key hanya disimpan di backend (`.env` lokal atau environment Render). Jangan commit ke Git dan jangan kirim ke kode browser.
+
+## Catatan keamanan
+
+Muat hanya file `.joblib` buatan tim: `joblib.load` memakai deserialisasi Python dan tidak aman untuk file tak tepercaya.
+
+> Model generatif lokal (GGUF/Ollama) tidak dipakai pada proyek ini; generator memakai API Gemini.
+
+
+## Batasan dan Keamanan
+
+* **Data dummy:** seluruh evaluasi model intent, CRF, dan risiko pembatalan menggunakan data sintetis; belum layak dijadikan dasar keputusan operasional otomatis tanpa validasi ulang pada data klinik nyata.
+* **Daftar dokter:** `models/config.json` memuat nama dokter contoh untuk pencocokan; sesuaikan dengan daftar dokter klinik sebelum dipakai sungguhan (data dummy memakai Dokter 1 sampai 5).
+* **Artefak `.joblib`:** menggunakan deserialisasi Python; muat hanya artefak buatan tim yang tepercaya.
+* **Kredensial:** `GEMINI_API_KEY` hanya disimpan di environment backend/Render dan tidak boleh di-commit ke Git atau dikirim ke browser.
+* **Human-in-the-loop:** confidence intent dan skor risiko bukan kepastian; setiap keputusan jadwal dan pengiriman pesan tetap berada di tangan admin.
+
