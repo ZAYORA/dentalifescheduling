@@ -7,7 +7,11 @@
  *   node seed.js --cek                   -> hanya mengecek hasil konversi, TIDAK menulis ke Firebase
  *   node seed.js --hapus-dulu            -> hapus isi 7 koleksi lama, lalu tulis data baru
  *   node seed.js                         -> tulis data baru tanpa menghapus (dokumen lama tetap ada)
- * Opsi tambahan: --csv path/ke/janji_dummy.csv
+ * Opsi tambahan:
+ *   --csv path/ke/janji_dummy.csv        -> lokasi CSV (bawaan: janji_dummy.csv di folder ini)
+ *   --jumlah 60                          -> jumlah janji temu yang diambil dari CSV (bawaan: 60)
+ *   --pasien 30                          -> jumlah pasien yang diambil (bawaan: 30)
+ *   --jumlah 0                           -> ambil SEMUA baris CSV (tidak disarankan, kuota Firebase cepat habis)
  *
  * Password akun dibaca dari variabel lingkungan SEED_PASSWORD (tidak ditulis di kode).
  */
@@ -17,7 +21,14 @@ const path = require("path");
 const args = process.argv.slice(2);
 const MODE_CEK = args.includes("--cek");
 const HAPUS_DULU = args.includes("--hapus-dulu");
-const CSV_PATH = args.includes("--csv") ? args[args.indexOf("--csv") + 1] : path.join(__dirname, "janji_dummy.csv");
+const nilaiArg = (nama, bawaan) => (args.includes(nama) ? args[args.indexOf(nama) + 1] : bawaan);
+const CSV_PATH = nilaiArg("--csv", path.join(__dirname, "janji_dummy.csv"));
+const JUMLAH_JANJI = Number(nilaiArg("--jumlah", 60));    // 60 janji temu (sesuai rekomendasi demo)
+const JUMLAH_PASIEN = Number(nilaiArg("--pasien", 30));   // 30 pasien
+if (!Number.isInteger(JUMLAH_JANJI) || JUMLAH_JANJI < 0 || !Number.isInteger(JUMLAH_PASIEN) || JUMLAH_PASIEN < 1) {
+  console.error("Nilai --jumlah dan --pasien harus bilangan bulat (--jumlah 0 = ambil semua).");
+  process.exit(1);
+}
 
 // ---------------------------------------------------------------------------
 // 1. Pengaturan padanan (ubah di sini kalau tim sepakat lain)
@@ -144,6 +155,44 @@ const tambahHari = (tanggal, n) => {
 const menitDari = (jam) => Number(jam.slice(0, 2)) * 60 + Number(jam.slice(3, 5));
 const keJam = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 
+// Ambil sebagian baris CSV supaya jumlah dokumen di Firebase kecil.
+// Cara kerja (hasil selalu sama setiap kali dijalankan):
+//  1. Pilih `jumlahPasien` pasien secara acak (yang punya cukup banyak janji).
+//  2. Setiap pasien terpilih pasti kebagian minimal 1 janji.
+//  3. Sisanya diambil merata di sepanjang tanggal, sehingga proporsi status/dokter tetap mirip data asli.
+function ambilSampel(janji, jumlah, jumlahPasien) {
+  if (jumlah === 0 || jumlah >= janji.length) return janji;
+  const r = acak(7);
+  const acakArr = (arr) => {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+  const perPasien = new Map();
+  for (const b of janji) {
+    if (!perPasien.has(b.id_pasien)) perPasien.set(b.id_pasien, []);
+    perPasien.get(b.id_pasien).push(b);
+  }
+  // Utamakan pasien dengan >= 2 janji supaya data terlihat wajar (ada pasien yang kembali)
+  const urut = acakArr([...perPasien.keys()]);
+  const kandidat = [...urut.filter((k) => perPasien.get(k).length >= 2), ...urut.filter((k) => perPasien.get(k).length < 2)];
+  const terpilih = [];
+  let pool = 0;
+  for (const k of kandidat) {
+    if (terpilih.length >= jumlahPasien && pool >= jumlah) break;
+    terpilih.push(k);
+    pool += perPasien.get(k).length;
+  }
+  const hasil = terpilih.map((k) => acakArr(perPasien.get(k))[0]);        // 1 janji per pasien
+  const dipakai = new Set(hasil);
+  const sisa = terpilih.flatMap((k) => perPasien.get(k)).filter((b) => !dipakai.has(b))
+    .sort((a, b) => a.tanggal.localeCompare(b.tanggal) || a.jam_mulai.localeCompare(b.jam_mulai));
+  const butuh = Math.max(0, jumlah - hasil.length);
+  if (sisa.length <= butuh) hasil.push(...sisa);
+  else for (let i = 0; i < butuh; i++) hasil.push(sisa[Math.floor(((i + 0.5) * sisa.length) / butuh)]);
+  return hasil.slice(0, jumlah).sort((a, b) => a.id_janji.localeCompare(b.id_janji));
+}
+
 // ---------------------------------------------------------------------------
 // 3. Konversi data lama
 // ---------------------------------------------------------------------------
@@ -153,7 +202,8 @@ function susunData() {
   }
   const semua = bacaCsv(CSV_PATH);
   // Baris uji bentrok tidak dimasukkan supaya kalender aplikasi tidak menampilkan jadwal bertumpuk
-  const janji = semua.filter((r) => r.catatan_dummy !== "bentrok_sengaja");
+  const tanpaBentrok = semua.filter((r) => r.catatan_dummy !== "bentrok_sengaja");
+  const janji = ambilSampel(tanpaBentrok, JUMLAH_JANJI, JUMLAH_PASIEN);
 
   const users = USERS.map((u) => ({ id: u.uid, username: u.username, role: u.role, is_active: true }));
   const doctors = Object.values(DOKTER).map(({ id, ...d }) => ({ id, ...d }));
@@ -246,8 +296,11 @@ function susunData() {
   }
 
   return { users, doctors, doctor_schedules, services, patients, appointments, appointment_history,
-    _info: { baris_csv: semua.length, dilewati_uji_bentrok: semua.length - janji.length } };
+    _info: { baris_csv: semua.length, dilewati_uji_bentrok: semua.length - tanpaBentrok.length,
+      tidak_diambil: tanpaBentrok.length - janji.length } };
 }
+
+const KOLEKSI_DATA = ["users", "doctors", "doctor_schedules", "services", "patients", "appointments", "appointment_history"];
 
 // ---------------------------------------------------------------------------
 // 4. Ringkasan untuk mode --cek
@@ -264,14 +317,16 @@ function ringkas(data) {
     return h.created_at < wib(a.tanggal, a.jam_mulai);
   });
   console.log("=== Ringkasan hasil konversi (belum ada yang ditulis ke Firebase) ===");
-  console.log(`Baris CSV: ${data._info.baris_csv} | baris uji bentrok dilewati: ${data._info.dilewati_uji_bentrok}`);
-  for (const k of ["users", "doctors", "doctor_schedules", "services", "patients", "appointments", "appointment_history"]) {
+  console.log(`Baris CSV: ${data._info.baris_csv} | baris uji bentrok dilewati: ${data._info.dilewati_uji_bentrok} | tidak diambil karena --jumlah: ${data._info.tidak_diambil}`);
+  console.log(`TOTAL dokumen yang akan ditulis: ${KOLEKSI_DATA.reduce((n, k) => n + data[k].length, 0)}`);
+  for (const k of KOLEKSI_DATA) {
     console.log(`- ${k}: ${data[k].length} dokumen`);
   }
   console.log("Status janji:", hitung(apt, (a) => a.status));
   console.log("Janji per dokter:", hitung(apt, (a) => a.id_dokter));
   console.log(`Janji s.d. 2 Des 2026: ${final.length}, dibatalkan ${final.filter((a) => a.status === "dibatalkan").length} ` +
-    `(${(100 * final.filter((a) => a.status === "dibatalkan").length / final.length).toFixed(1)}%)`);
+    `(${final.length ? (100 * final.filter((a) => a.status === "dibatalkan").length / final.length).toFixed(1) : "0.0"}%)`);
+  console.log(`Rentang tanggal janji: ${apt.map((a) => a.tanggal).sort()[0]} s.d. ${apt.map((a) => a.tanggal).sort().slice(-1)[0]}`);
   console.log(`Pasien baru: ${apt.filter((a) => a.pasien_baru).length} janji | lead time ${Math.min(...lead)}-${Math.max(...lead)} hari`);
   console.log(`Riwayat urut waktu: ${urutRiwayat} | semua riwayat sebelum jam janji: ${sebelumJanji}`);
   console.log("Contoh appointments:", JSON.stringify(apt[0]));
@@ -294,17 +349,32 @@ async function tulisFirebase(data) {
   initializeApp({ credential: cert(serviceAccount) });
   const db = getFirestore();
   const auth = getAuth();
-  const KOLEKSI = ["users", "doctors", "doctor_schedules", "services", "patients", "appointments", "appointment_history"];
+  const KOLEKSI = KOLEKSI_DATA;
+
+  // Commit dengan percobaan ulang kalau Firebase sedang membatasi kecepatan/kuota sesaat
+  const komit = async (buatBatch) => {
+    for (let percobaan = 1; ; percobaan++) {
+      try { return await buatBatch().commit(); }
+      catch (e) {
+        const sementara = /RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|ABORTED/.test(`${e.code} ${e.message}`);
+        if (!sementara || percobaan >= 4) throw e;
+        console.log(`  (Firebase membatasi, coba lagi dalam ${3 * percobaan} detik...)`);
+        await new Promise((res) => setTimeout(res, 3000 * percobaan));
+      }
+    }
+  };
 
   if (HAPUS_DULU) {
     for (const nama of KOLEKSI) {
       let total = 0;
       for (;;) {
-        const snap = await db.collection(nama).limit(400).get();
+        const snap = await db.collection(nama).limit(200).get();
         if (snap.empty) break;
-        const batch = db.batch();
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
+        await komit(() => {
+          const batch = db.batch();
+          snap.docs.forEach((d) => batch.delete(d.ref));
+          return batch;
+        });
         total += snap.size;
       }
       console.log(`- ${nama}: ${total} dokumen lama dihapus`);
@@ -327,10 +397,12 @@ async function tulisFirebase(data) {
 
   for (const nama of KOLEKSI) {
     const items = data[nama];
-    for (let i = 0; i < items.length; i += 400) {
-      const batch = db.batch();
-      for (const { id, ...isi } of items.slice(i, i + 400)) batch.set(db.collection(nama).doc(id), keTimestamp(isi));
-      await batch.commit();
+    for (let i = 0; i < items.length; i += 200) {
+      await komit(() => {
+        const batch = db.batch();
+        for (const { id, ...isi } of items.slice(i, i + 200)) batch.set(db.collection(nama).doc(id), keTimestamp(isi));
+        return batch;
+      });
     }
     console.log(`✓ ${nama}: ${items.length} dokumen`);
   }
