@@ -1,75 +1,120 @@
 # Dentalife ML API
 
-Layanan FastAPI di balik website Dentalife. Website mengirim data formulir/teks ke API untuk ekstraksi, prediksi risiko, dan pembuatan draf konfirmasi. Tidak ada koneksi ke WhatsApp/Meta dan tidak ada pengiriman pesan otomatis; admin meninjau, menyalin draf dari website, lalu mengirimnya sendiri lewat WhatsApp.
+Layanan FastAPI di balik website **Dentalife Scheduling** untuk membantu admin Klinik Gigi Dentalife mengelola janji pasien dari teks pesan. Layanan ini menangani klasifikasi intent pesan, ekstraksi entitas janji, estimasi risiko pembatalan, dan pembuatan draf pesan konfirmasi.
 
-## Struktur folder dan kegunaan file
+Tidak ada koneksi ke WhatsApp/Meta dan tidak ada pengiriman pesan otomatis. Admin meninjau saran ekstraksi, menyalin draf konfirmasi dari website, lalu mengirimkannya sendiri melalui WhatsApp[cite: 30].
+
+---
+
+## Permasalahan yang Diselesaikan Model
+
+Sebelumnya, admin Klinik Gigi Dentalife mencatat janji pasien secara manual dari chat WhatsApp ke kalender terpisah[cite: 16, 17]. Pendekatan ini rawan keterlambatan pembaruan jadwal dan kesalahan input. Layanan `ml-api` menyelesaikan tiga permasalahan utama:
+
+1. **Klasifikasi Intent Pesan (`dentalife_intent_model.joblib`):** membedakan maksud pesan pasien ke dalam 6 kategori (`buat_janji`, `ubah_jadwal`, `batal_janji`, `tanya_ketersediaan`, `tanya_info`, dan `lainnya`) untuk menentukan apakah pesan perlu diarahkan ke pengisian formulir janji[cite: 30].
+2. **Ekstraksi Entitas Janji (`crf_model.joblib` + post-processing):** mengambil informasi terstruktur dari teks bebas (`PATIENT_NAME`, `DATE`, `OLD_DATE`, `TIME`, `PURPOSE`, dan `DOCTOR`) beserta normalisasi tanggal/jam dan peringatan jika ada data yang masih kurang atau ambigu[cite: 30].
+3. **Estimasi Risiko Pembatalan (`model_prediksi_batal.joblib`) & Draf Konfirmasi (Gemini API):** memberi skor risiko pembatalan sebagai prioritas konfirmasi ulang, serta menyusun draf pesan konfirmasi dengan cadangan templat lokal apabila layanan Gemini gagal atau kuota habis[cite: 30].
+
+---
+
+## Struktur Folder dan Kegunaan File
 
 ### Root `ml-api/`
 
 | File/folder | Kegunaan |
 |---|---|
-| `app/` | Kode aplikasi FastAPI dan modul pemrosesan. Rincian file ada di bawah. |
-| `models/` | Artefak model terlatih, konfigurasi ekstraktor, dan prompt pack yang dibaca aplikasi saat startup. Jangan mengganti artefak tanpa memeriksa kompatibilitasnya. |
+| `app/` | Kode aplikasi FastAPI dan modul pemrosesan. |
+| `models/` | Artefak model terlatih, konfigurasi ekstraktor, dan prompt pack yang dibaca saat startup. Jangan mengganti artefak tanpa memeriksa kompatibilitas versi. |
 | `tests/` | Tes endpoint ML API dan perilaku generator. Tes alur website orchestrator berada di `../orchestrator/test_website_flow.py`. |
-| `Dockerfile` | Membuat image layanan ML API. Image memasang `requirements.txt`, menyalin `app/` dan `models/`, lalu menjalankan Uvicorn pada port 8000. |
-| `requirements.txt` | Daftar dependensi Python layanan, termasuk FastAPI, Pydantic, scikit-learn, CRF, dan Google GenAI SDK. |
-| `README_GEN_AI.md` | Catatan yang lebih khusus tentang generator Gemini dan artefak prompt pack. README ini menjadi panduan umum untuk keseluruhan folder. |
-| `build_gen_ai_prompt_pack.py` | Membuat ulang `models/gen_ai_prompt_pack.joblib` dari prompt/config yang ada pada script. Ini tidak melatih atau menyimpan bobot LLM. |
-| `cek_model.py` | Script diagnostik sederhana untuk memuat artefak intent dan risiko serta menampilkan metadata/contoh prediksi. Jalankan dari direktori `ml-api`. |
-| `cek_versi.py` | Script pemeriksaan versi scikit-learn yang tersimpan di artefak joblib. Memerlukan path artefak sebagai argumen. |
-| `.env.example` | Contoh konfigurasi environment untuk API Gemini, nama klinik, timeout, dan CORS. Salin menjadi `.env` lokal dan isi sendiri; jangan commit rahasia. |
-| `.env` | Konfigurasi lokal yang tidak boleh dibagikan atau dimasukkan ke Git. Nilainya sengaja tidak didokumentasikan di sini. |
-| `.gitignore` | Mengecualikan environment virtual, cache/test output, file `.env`, dan file editor/OS dari Git. |
-| `.dockerignore` | Mengecualikan environment lokal, cache, dan metadata Git dari konteks build Docker. |
-| `venv/` | Environment Python lokal, bukan source. Tidak perlu dimasukkan ke commit atau Docker image. |
+| `Dockerfile` | Membuat image layanan ML API berbasis Python dengan dependensi dari `requirements.txt`, menyalin `app/` dan `models/`, lalu menjalankan Uvicorn. |
+| `requirements.txt` | Daftar dependensi Python layanan (`fastapi`, `pydantic`, `scikit-learn==1.6.1`, `sklearn-crfsuite`, `google-genai`, dll.). |
+| `README_GEN_AI.md` | Catatan khusus mengenai generator Gemini dan artefak `gen_ai_prompt_pack.joblib`. |
+| `build_gen_ai_prompt_pack.py` | Membuat ulang `models/gen_ai_prompt_pack.joblib` dari prompt/config di dalam skrip (tidak melatih atau menyimpan bobot LLM). |
+| `cek_model.py` | Skrip diagnostik untuk memuat artefak intent dan risiko serta menampilkan metadata/contoh prediksi. |
+| `cek_versi.py` | Skrip pemeriksaan versi `scikit-learn` yang tersimpan di artefak `.joblib`. |
+| `.env.example` | Contoh konfigurasi environment (`GEMINI_API_KEY`, `GEMINI_MODEL`, `KLINIK_NAMA`, `LLM_TIMEOUT_MS`, `CORS_ORIGINS`). Salin menjadi `.env` lokal; jangan commit rahasia. |
+| `.gitignore` / `.dockerignore` | Mengecualikan environment virtual, cache, file `.env`, dan metadata lokal dari Git/Docker. |
 
 ### `app/`
 
 | File/folder | Kegunaan |
 |---|---|
-| `main.py` | Titik masuk FastAPI. Memuat model saat startup, mengatur CORS/error handler, health check, dan seluruh endpoint ML API. |
-| `schemas.py` | Kontrak request/response dan validasi field dengan Pydantic, misalnya batas panjang pesan, format tanggal/jam, dan kategori risiko. |
-| `config.py` | Membaca environment seperti `GEMINI_API_KEY`, `GEMINI_MODEL`, `KLINIK_NAMA`, `LLM_TIMEOUT_MS`, dan `CORS_ORIGINS`. |
-| `errors.py` | Mengubah input tidak valid menjadi respons HTTP 422 dalam bahasa Indonesia dan menangani error tak terduga tanpa membocorkan detail internal. |
-| `entity_extractor.py` | Mengambil nama pasien, tanggal, jam, keperluan, dokter dan tanggal lama dari teks yang dimasukkan/diproses di website; menentukan intent; menormalisasi tanggal/jam; serta mengembalikan missing fields dan peringatan. Mendukung backend CRF dan konfigurasi spaCy, serta memakai aturan pola sebagai pelengkap. |
-| `ml/intent.py` | Memuat model intent, membersihkan teks sesuai preprocessing pelatihan, lalu menghasilkan label intent dan confidence. |
-| `ml/cancel_risk.py` | Memuat model risiko pembatalan dan mengubah hasil probabilitas menjadi kategori Tinggi/Sedang/Rendah berdasarkan ambang pada metadata. |
-| `ml/ml_client.py` | Klien HTTP untuk memanggil ML API dari service lain. File ini ada sebagai modul klien, namun kontrak yang dipakai orchestrator saat ini juga memiliki implementasi sendiri di `orchestrator/ml_client.py`; perubahan kontrak sebaiknya diselaraskan pada keduanya. |
-| `gen/generator.py` | Membuat draf konfirmasi melalui Gemini dan mengganti hasil dengan template lokal jika layanan gagal/tidak dikonfigurasi atau hasil tidak memenuhi pemeriksaan dasar. Dapat menyertakan prediksi risiko untuk menyesuaikan nada draf. |
-| `gen/prompts.py` | Memuat prompt pack terpercaya, menyediakan prompt fallback, dan menyusun prompt berdasarkan data janji. |
-| `test_penanganan_error.py` | Tes untuk fallback generator, error/validasi input, risiko, dan format respons error. Namanya diawali `test_`, sehingga ikut dikumpulkan oleh pytest. |
-| `__init__.py` | Penanda package Python `app`. |
+| `main.py` | Titik masuk FastAPI. Memuat model saat startup (`lifespan`), mengatur CORS, error handler, health check, dan seluruh endpoint ML API. |
+| `schemas.py` | Kontrak request/response dan validasi field dengan Pydantic (batas panjang pesan, format tanggal/jam, kategori risiko). |
+| `config.py` | Membaca environment (`GEMINI_API_KEY`, `GEMINI_MODEL`, `KLINIK_NAMA`, `LLM_TIMEOUT_MS`, `CORS_ORIGINS`). |
+| `errors.py` | Mengubah input tidak valid menjadi respons HTTP 422 berbahasa Indonesia dan menangani error tak terduga (HTTP 500) tanpa membocorkan detail internal. |
+| `entity_extractor.py` | Ekstraksi entitas dengan model CRF + aturan pola + post-processing/normalisasi tanggal-jam, deteksi `missing_fields`, dan daftar peringatan. |
+| `ml/intent.py` | Memuat model intent, menjalankan preprocessing yang sama dengan saat pelatihan (`preprocess_text`), lalu mengembalikan label intent dan confidence. |
+| `ml/cancel_risk.py` | Memuat model risiko pembatalan dan memetakan probabilitas ke kategori `Tinggi` / `Sedang` / `Rendah` sesuai ambang pada metadata. |
+| `ml/ml_client.py` | Modul klien HTTP untuk memanggil ML API. *(Catatan: orchestrator menggunakan implementasinya sendiri di `../orchestrator/ml_client.py`; pastikan kontrak diselaraskan bila ada perubahan).* |
+| `gen/generator.py` | Membuat draf konfirmasi melalui Gemini dan otomatis beralih ke templat lokal jika API gagal, timeout, kuota habis, atau belum dikonfigurasi. |
+| `gen/prompts.py` | Memuat `gen_ai_prompt_pack.joblib`, menyediakan prompt fallback, dan menyusun user prompt dari data janji. |
+| `test_penanganan_error.py` | Tes fallback generator, validasi input, risiko pembatalan, dan format respons error. |
 
 ### `models/`
 
 | File | Kegunaan |
 |---|---|
-| `dentalife_intent_model.joblib` | Artefak classifier intent beserta pipeline, kamus normalisasi, label, dan metadata. Label saat ini mencakup `buat_janji`, `ubah_jadwal`, `batal_janji`, `tanya_ketersediaan`, `tanya_info`, dan `lainnya`. |
-| `model_prediksi_batal.joblib` | Model prediksi probabilitas pembatalan janji. Memuat joblib hanya dari sumber yang dipercaya. |
-| `model_prediksi_batal_info.json` | Metadata model risiko: kolom input yang digunakan, ambang kategori, metrik, dan catatan kualitas data. Metadata menyatakan data contoh/dummy, bukan performa data klinik nyata. |
-| `crf_model.joblib` | Model CRF untuk entity extraction. Bergantung pada kompatibilitas versi/library saat artefak dibuat. |
-| `config.json` | Konfigurasi entity extraction: backend, dokter yang dikenal, dan pemetaan istilah keperluan ke nama kanonik. |
-| `gen_ai_prompt_pack.joblib` | Prompt sistem dan konfigurasi generasi. Bukan model generatif atau bobot Gemini. |
+| `dentalife_intent_model.joblib` | Pipeline klasifikasi intent (`TF-IDF + Linear SVM`), kamus normalisasi, label, dan metadata (`buat_janji`, `ubah_jadwal`, `batal_janji`, `tanya_ketersediaan`, `tanya_info`, `lainnya`). |
+| `model_prediksi_batal.joblib` | Model prediksi probabilitas pembatalan janji (`Logistic Regression - fitur B`). |
+| `model_prediksi_batal_info.json` | Metadata model risiko: fitur (`pasien_baru`, `lead_time_hari`), ambang kategori (`Tinggi: 0.173`, `Sedang: 0.0998`), metrik evaluasi, dan catatan data dummy. |
+| `crf_model.joblib` | Model CRF untuk ekstraksi 6 entitas booking. |
+| `config.json` | Konfigurasi backend ekstraksi, daftar dokter (`doctors`), dan pemetaan istilah keperluan ke nama kanonik (`purpose_map`). |
+| `gen_ai_prompt_pack.joblib` | Paket prompt sistem dan parameter generasi untuk Gemini (bukan bobot LLM). |
 
-### `tests/`
+---
 
-| File | Kegunaan |
-|---|---|
-| `test_api.py` | Tes health check, klasifikasi intent, prediksi risiko, dan endpoint ekstraksi booking. |
+## Sumber Data, Library, dan API
+
+### Sumber Data
+Seluruh dataset yang digunakan bersifat **dummy/sintetis** buatan tim (bukan data operasional nyata Klinik Dentalife)[cite: 30]:
+* `../data-science/data/pesan_pasien_dummy.csv` — **600 pesan pasien sintetis** untuk pelatihan dan evaluasi model klasifikasi intent (`416 latih`, `92 validasi`, `92 uji`)[cite: 22, 30].
+* `../data-science/data/janji_dummy.csv` & `../data-science/dashboard/janji_bersih.csv` — **1.002 janji dummy** (periode 1 Sep – 19 Des 2026); **920 janji bersih** tanpa bentrok sengaja (116 batal) digunakan pada model risiko pembatalan[cite: 23, 30].
+
+### Library & API Eksternal
+* **Web & Validasi:** FastAPI, Uvicorn, Pydantic, python-dotenv, httpx, requests[cite: 30].
+* **Machine Learning & NLP:** `scikit-learn==1.6.1`, `sklearn-crfsuite==0.5.0`, `joblib==1.6.0`, `numpy`, `pandas`[cite: 30].
+* **AI Generatif:** Google GenAI SDK (`google-genai`) mengakses model proprietary **Gemini** menggunakan `GEMINI_API_KEY` di sisi server[cite: 30].
+
+---
+
+## Evaluasi dan Perbandingan Model
+
+### 1. Klasifikasi Intent (`pesan_pasien_dummy.csv`, 6 kelas)
+Data dibagi menjadi **416 latih, 92 validasi, dan 92 uji** tanpa kebocoran data (*data leakage*). Kedua model menggunakan vektorisasi **TF-IDF** dan preprocessing yang sama (`app/ml/intent.py`)[cite: 22, 30].
+
+| Model | Fitur | Macro F1-Score (Data Uji) | Status |
+|---|---|---|---|
+| TF-IDF + Logistic Regression | Teks pesan setelah normalisasi | *[Isi angka Macro F1 dari notebook]* | Pembanding |
+| **TF-IDF + Linear SVM** | Teks pesan setelah normalisasi | **1,00** | **Dipilih**[cite: 22] |
+
+* **Alasan pemilihan:** TF-IDF + Linear SVM dipilih sebagai model akhir karena menghasilkan performa Macro F1 tertinggi/konsisten pada 6 kelas intent dan ringan dijalankan di FastAPI (`dentalife_intent_model.joblib`)[cite: 22, 30].
+* **Keterbatasan:** skor `1,00` diperoleh pada **92 data uji sintetis**, sehingga belum menggambarkan variasi bahasa, typo, dan kalimat majemuk pada chat pasien nyata Klinik Dentalife[cite: 22].
+
+### 2. Ekstraksi Entitas Booking
+Model akhir menggunakan backend **`C. CRF + augmentasi`** (`crf_model.joblib`) dengan **6 label** (`PATIENT_NAME`, `DATE`, `OLD_DATE`, `TIME`, `PURPOSE`, `DOCTOR`), dilengkapi lapisan *rule-based*, normalisasi tanggal/jam, dan daftar peringatan di `app/entity_extractor.py`[cite: 30].
+
+### 3. Model Risiko Pembatalan (`janji_bersih.csv`, 920 janji, 116 batal)
+Evaluasi pada data uji periode `>= 2026-11-14` menggunakan model **Logistic Regression (fitur `pasien_baru` dan `lead_time_hari`)**, dipilih dari 6 konfigurasi termasuk Random Forest[cite: 24, 30]:
+* **AUC:** `0.686`[cite: 30]
+* **PR-AUC:** `0.367`[cite: 30]
+* **Brier Score:** `0.092`[cite: 30]
+* **Ambang kategori:** `Tinggi >= 0.173`, `Sedang >= 0.0998`, `Rendah < 0.0998`[cite: 30].
+
+---
 
 ## Endpoint ML API
 
-Alamat lokal default: `http://127.0.0.1:8000`. FastAPI juga menyediakan dokumentasi interaktif di `/docs`.
+Alamat lokal default: `http://127.0.0.1:8000`. Dokumentasi interaktif (Swagger) tersedia di `/docs`[cite: 30].
 
-| Method dan path | Fungsi | Catatan kontrak |
+| Method & Path | Fungsi | Catatan Kontrak |
 |---|---|---|
-| `GET /health` | Status service dan status muat model (`intent_model`, `cancel_risk_model`, `entity_extractor`). | Nilai `true` menunjukkan komponen berhasil diinisialisasi. |
-| `POST /predict-intent` | Klasifikasi intent pesan. | Request: `{"text":"..."}`. Respons memuat `intent`, `confidence`, `input_bersih`, `model_name`. |
-| `POST /predict-cancel-risk` | Estimasi probabilitas pembatalan. | Wajib: `pasien_baru`, `lead_time_hari` (0–365), `jam_mulai` (`HH:MM`), `hari`, `keperluan`. Respons: `skor` 0–1 dan kategori. Model saat ini hanya memakai sebagian kolom yang diterima; lihat metadata risiko. |
-| `POST /generate-confirmation` | Membuat draf konfirmasi untuk ditampilkan di website. | Wajib: nama pasien, tanggal ISO, jam, nama dokter, keperluan; pasien baru dan lead time opsional. Respons menyertakan `draft`, `sumber` (`llm`/`template`), `pengiriman: "manual"`, `pesan_dikirim: false`, dan info peringatan/risiko. Endpoint ini tidak mengirim pesan. |
-| `POST /api/v1/extract-booking` | Mengekstrak data janji dari teks yang diberikan melalui website. | Request: `text` (1–3000 karakter), `message_datetime` opsional dalam ISO 8601. Respons memuat `intent`, `entities`, `normalisasi`, `form`, `missing_fields`, `isi_form_otomatis`, `status`, `peringatan`. Pesan lebih dari 200 karakter diproses per kalimat. |
+| `GET /health` | Status service dan status muat model (`intent_model`, `cancel_risk_model`, `entity_extractor`). | `true` berarti komponen berhasil dimuat. |
+| `POST /predict-intent` | Klasifikasi intent pesan. | Request: `{"text": "..."}`. Respons: `intent`, `confidence`, `input_bersih`, `model_name`. |
+| `POST /predict-cancel-risk` | Estimasi probabilitas pembatalan. | Wajib: `pasien_baru`, `lead_time_hari` (0–365), `jam_mulai` (`HH:MM`), `hari`, `keperluan`. Respons: `skor` (0–1), `kategori`. |
+| `POST /generate-confirmation` | Membuat draf konfirmasi untuk ditinjau admin. | Wajib: `nama_pasien`, `tanggal` (ISO), `jam_mulai`, `nama_dokter`, `keperluan`. Respons menyertakan `draft`, `sumber` (`llm`/`template`), `pengiriman: "manual"`, `pesan_dikirim: false`. |
+| `POST /api/v1/extract-booking` | Ekstraksi data janji dari teks bebas. | Request: `text` (1–3.000 karakter), `message_datetime` (opsional, ISO 8601). Respons: `intent`, `entities`, `normalisasi`, `form`, `missing_fields`, `isi_form_otomatis`, `status`, `peringatan`. |
 
-Contoh panggilan ekstraksi:
+Contoh request `POST /api/v1/extract-booking`:
 
 ```json
 {
@@ -78,53 +123,44 @@ Contoh panggilan ekstraksi:
 }
 ```
 
-Tanggal relatif memerlukan waktu referensi agar dapat dinormalisasi. Bila tanggal atau jam ambigu, aplikasi website harus memeriksa `missing_fields` dan `peringatan`, meminta klarifikasi, dan tidak menganggap tebakan model sebagai konfirmasi pasien.
+* Input tidak valid mengembalikan **HTTP 422** dengan struktur `error`, `pesan`, dan `detail` berbahasa Indonesia[cite: 30].
+* Error internal mengembalikan **HTTP 500** dengan pesan generik[cite: 30].
+* Saat Gemini gagal/timeout/kuota habis, `/generate-confirmation` tetap mengembalikan **HTTP 200** dengan `sumber: "template"`, `kode_peringatan`, dan `peringatan`[cite: 30].
 
-Input tidak valid umumnya dibalas dengan HTTP 422 dan struktur `error`, `pesan`, serta `detail`. Error internal umumnya dibalas HTTP 500 dengan pesan generik. Generator juga dapat mengembalikan HTTP 200 dengan `sumber: "template"` saat Gemini gagal; website sebaiknya tetap menampilkan `kode_peringatan` dan `peringatan`. Hasilnya tetap draf untuk disalin admin—bukan status bahwa pesan sudah dikirim.
+---
 
-> Endpoint ekstraksi booking ini berada di ML API port 8000. Website bisa memanggilnya untuk membantu mengisi formulir, kemudian mengirim data yang telah ditinjau admin ke endpoint orchestrator `POST /api/website/appointments/evaluate` pada port 8001. Tidak ada route webhook/auto-reply WhatsApp.
+## Menjalankan Lokal & Pengujian
 
-## Menjalankan lokal
-
-Dari PowerShell pada direktori `ml-api`, setelah environment Python aktif:
+Dari direktori `ml-api` dengan virtual environment Python aktif:
 
 ```powershell
 pip install -r requirements.txt
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Untuk menjalankan tes internal ML API:
+Menjalankan tes internal ML API:
 
 ```powershell
 python -m pytest tests/test_api.py app/test_penanganan_error.py -q
 ```
 
-Untuk sistem Docker Compose, konfigurasi orkestrasi berada di `../docker-compose.yml`. Environment terkait mencakup `GEMINI_API_KEY`, `GEMINI_MODEL`, `KLINIK_NAMA`, `LLM_TIMEOUT_MS`, `ML_API_TIMEOUT`, dan `CORS_ORIGINS`. Timeout orchestrator perlu lebih besar dari timeout Gemini ML API agar fallback template sempat dikirim.
+Konfigurasi deployment cloud (Render) tersedia di **`../render.yaml`**, yang mendefinisikan layanan `dentalife-ml-api` dan `dentalife-orchestrator` beserta environment variable (`GEMINI_API_KEY`, `GEMINI_MODEL`, `KLINIK_NAMA`, `LLM_TIMEOUT_MS`, `ML_API_TIMEOUT`, `CORS_ORIGINS`)[cite: 30]. Pastikan `ML_API_TIMEOUT` di orchestrator lebih besar daripada `LLM_TIMEOUT_MS` di ML API agar fallback templat sempat dikirim[cite: 30].
 
-## Yang perlu dilakukan frontend (FS)
+---
 
-1. **Bangun alur website end-to-end.** Untuk autofill booking, panggil `POST /api/v1/extract-booking` pada ML API; setelah admin mengoreksi dan menyetujui data formulir, panggil `POST /api/website/appointments/evaluate` pada orchestrator untuk menyiapkan draf.
-2. **Autofill sebagai saran.** Isi form dari `entities`/`normalisasi`, tetapi jangan langsung menyimpan atau mengirim janji. Tampilkan data hasil ekstraksi agar admin/pasien meninjau dan mengonfirmasi.
-3. **Tangani field yang belum pasti.** Tampilkan form untuk semua `missing_fields`; tampilkan peringatan tanggal/jam ambigu dan nama dokter tidak dikenal. Jangan mengubah tanggal/jam ambigu menjadi nilai default diam-diam.
-4. **Sediakan salin dan pengiriman manual.** Tampilkan `draft` yang bisa diedit serta tombol salin. Tampilkan instruksi bahwa admin harus mengirim sendiri melalui WhatsApp. Jika `sumber` adalah `template`, tampilkan pemberitahuan dari `peringatan`; jangan tampilkan tombol kirim otomatis atau status terkirim.
-5. **Tangani HTTP error.** Untuk 422, gunakan `pesan` atau `detail` untuk menandai field; sediakan pesan retry untuk 5xx/timeout. Jangan tampilkan stack trace atau kredensial.
-6. **Konfigurasi URL dan CORS.** Gunakan base URL berbeda untuk development/staging/production. Daftarkan origin frontend yang tepat di `CORS_ORIGINS`; jangan memakai wildcard production tanpa alasan.
-7. **Bangun UI aman untuk data pasien.** Jangan log teks pelanggan, nama, nomor kontak, atau respons berisi data pasien ke analytics/log publik. Terapkan kontrol akses dan kebijakan retensi sesuai aturan klinik.
-8. **Uji kontrak dengan API nyata/stub.** Cakup loading, timeout, offline, respons partial, nama dokter tidak terdaftar, tanggal tanpa `message_datetime`, serta konfirmasi/edit sebelum penyimpanan.
+## Panduan Integrasi Frontend (FS)
 
-## Saran perbaikan berikutnya
+1. Untuk autofill formulir janji, panggil `POST /api/v1/extract-booking` pada ML API; setelah admin meninjau dan mengoreksi hasil, panggil `POST /api/website/appointments/evaluate` pada orchestrator untuk menyiapkan draf[cite: 30].
+2. Perlakukan hasil ekstraksi sebagai **saran**, bukan konfirmasi otomatis; selalu tampilkan `missing_fields` dan `peringatan` (termasuk tanggal/jam ambigu atau dokter di luar daftar)[cite: 30].
+3. Sediakan tombol salin draf dan keterangan bahwa pesan dikirim **manual** oleh admin melalui WhatsApp; jangan menampilkan status “terkirim” otomatis[cite: 30].
+4. Tangani respons HTTP 422 menggunakan `pesan`/`detail`, dan sediakan opsi coba lagi untuk error 5xx/timeout[cite: 30].
+5. Daftarkan origin frontend yang sesuai pada `CORS_ORIGINS` dan jangan menyimpan `GEMINI_API_KEY` di frontend[cite: 30].
 
-- **Evaluasi model risiko sebelum dipakai operasional.** Metadata menyebut data dummy; skor/kategori belum layak menjadi dasar keputusan klinis atau pembatasan pasien. Latih dan evaluasi ulang dengan data nyata yang dianonimkan, persetujuan yang sesuai, dan validasi bias.
-- **Samakan kontrak klien.** Implementasi `ml-api/app/ml/ml_client.py` dan `orchestrator/ml_client.py` tampak berbeda dalam sanitasi/default/validasi. Pilih satu sumber kontrak atau tambah tes kontrak bersama.
-- **Perluas pengujian extractor.** Tes kini mencakup tanggal numerik tanpa waktu pesan, pesan panjang per kalimat, form response, dan batas 3.000 karakter. Tambahkan kasus multi-tanggal perubahan jadwal serta variasi dokter/intent sebelum rilis operasional.
-- **Perjelas tanggal absolut.** Parser menerima bulan/tanggal sederhana tetapi frontend perlu menyampaikan bahwa tanggal hasil normalisasi dapat memiliki peringatan dan wajib dikonfirmasi.
-- **Kunci kompatibilitas artefak.** Dokumentasikan versi Python/scikit-learn/library pelatihan untuk tiap joblib dan tambahkan pemeriksaan startup yang memberi pesan jelas bila artefak gagal dimuat.
-- **Pertahankan batas integrasi manual.** Jangan menambahkan webhook, WhatsApp Business API, tombol auto-send, atau status pengiriman kecuali kebutuhan produk berubah dan ada persetujuan eksplisit.
-- **Buat dokumentasi konfigurasi tanpa rahasia.** Pertahankan `.env.example` sebagai sumber konfigurasi yang dapat dibagikan, dan pastikan `.env` tetap diabaikan Git.
+---
 
-## Batasan dan keamanan
+## Batasan dan Keamanan
 
-- File `.joblib` menggunakan deserialisasi Python; muat hanya artefak dari sumber tepercaya.
-- Confidence intent dan skor risiko bukan kepastian. Semua booking, pembatalan, dan perubahan jadwal tetap perlu mengikuti proses persetujuan manusia yang ditetapkan klinik.
-- Jangan memasukkan API key Gemini ke frontend. Kunci hanya berada di environment ML API.
-- `README_GEN_AI.md` menjelaskan rincian tambahan tentang prompt pack dan generator.
+* **Data dummy:** seluruh evaluasi model intent, CRF, dan risiko pembatalan menggunakan data sintetis; belum layak dijadikan dasar keputusan operasional otomatis tanpa validasi ulang pada data klinik nyata[cite: 30].
+* **Artefak `.joblib`:** menggunakan deserialisasi Python; muat hanya artefak buatan tim yang tepercaya[cite: 30].
+* **Kredensial:** `GEMINI_API_KEY` hanya disimpan di environment backend/Render dan tidak boleh di-commit ke Git atau dikirim ke browser[cite: 30].
+* **Human-in-the-loop:** confidence intent dan skor risiko bukan kepastian; setiap keputusan jadwal dan pengiriman pesan tetap berada di tangan admin[cite: 30].
