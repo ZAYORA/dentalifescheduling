@@ -1,0 +1,48 @@
+{
+  "jumlah_data_uji": 92,
+  "intent": {
+    "TF-IDF + Logistic Regression": {
+      "validasi": {
+        "macro_f1": 0.9891,
+        "accuracy": 0.9891
+      },
+      "test": {
+        "macro_f1": 0.9774,
+        "accuracy": 0.9783
+      }
+    },
+    "TF-IDF + Linear SVM": {
+      "validasi": {
+        "macro_f1": 1.0,
+        "accuracy": 1.0
+      },
+      "test": {
+        "macro_f1": 1.0,
+        "accuracy": 1.0
+      }
+    },
+    "model terkirim (joblib) - uji": {
+      "macro_f1": 1.0,
+      "accuracy": 1.0
+    }
+  },
+  "entitas": {
+    "CRF saja (kecocokan span persis, F1)": {
+      "PATIENT_NAME": 1.0,
+      "DATE": 1.0,
+      "OLD_DATE": 1.0,
+      "TIME": 1.0,
+      "PURPOSE": 1.0,
+      "DOCTOR": 1.0,
+      "micro_f1": 1.0
+    },
+    "Alur serving penuh extract() (akurasi per field, tingkat pesan)": {
+      "nama_pasien": 0.9674,
+      "tanggal": 0.9783,
+      "tanggal_lama": 0.9565,
+      "jam": 1.0,
+      "keperluan": 1.0,
+      "dokter": 0.9565
+    }
+  }
+}
