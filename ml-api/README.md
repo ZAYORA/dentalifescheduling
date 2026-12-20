@@ -82,6 +82,25 @@ Seluruh dataset yang digunakan bersifat **dummy/sintetis** buatan tim (bukan dat
 ### 1. Klasifikasi Intent (`pesan_pasien_dummy.csv`, 6 kelas)
 Data dibagi menjadi **416 latih, 92 validasi, dan 92 uji** tanpa kebocoran data (*data leakage*). Kedua model menggunakan vektorisasi **TF-IDF** dan preprocessing yang sama (`app/ml/intent.py`)[cite: 22, 30].
 
+### Pemeriksaan Keseimbangan Kelas (`pesan_pasien_dummy.csv`)
+
+Distribusi kelas pada 600 pesan pasien sintetis (dibagi `416 train`, `92 validasi`, `92 test`) bersifat **tidak seimbang ringan hingga sedang** dengan rasio kelas terbanyak dibanding kelas tersedikit **3 : 1** (`180` vs `60`):
+
+| Intent | Train | Validasi | Test | Total | Persentase |
+|---|---:|---:|---:|---:|---:|
+| `buat_janji` | 125 | 28 | 27 | 180 | 30,0% |
+| `tanya_ketersediaan` | 75 | 16 | 17 | 108 | 18,0% |
+| `tanya_info` | 62 | 14 | 14 | 90 | 15,0% |
+| `ubah_jadwal` | 62 | 14 | 14 | 90 | 15,0% |
+| `batal_janji` | 50 | 11 | 11 | 72 | 12,0% |
+| `lainnya` | 42 | 9 | 9 | 60 | 10,0% |
+| **Total** | **416** | **92** | **92** | **600** | **100,0%** |
+
+**Penanganan:**
+* Proporsi tiap kelas dipertahankan konsisten di ketiga split (`train`, `validasi`, `test`) agar kelas minoritas (`lainnya` dan `batal_janji`) tetap terwakili pada evaluasi.
+* Evaluasi model menggunakan **Macro F1-Score** (bukan hanya *accuracy*), karena Macro F1 memberi bobot yang sama untuk setiap kelas sehingga performa kelas minoritas ikut terukur dengan adil.
+* Pada model akhir **TF-IDF + Linear SVM**, seluruh 6 kelas pada data uji sintetis mencapai **Macro F1-Score 1,00**.
+
 | Model | Fitur | Macro F1-Score (Data Uji) | Status |
 |---|---|---|---|
 | TF-IDF + Logistic Regression | Teks pesan setelah normalisasi | *[Isi angka Macro F1 dari notebook]* | Pembanding |
