@@ -1,14 +1,3 @@
-"""Evaluasi ulang model Gen AI Dentalife pada data uji (split == "test").
-
-Jalankan dari folder ml-api (virtualenv dari requirements.txt, scikit-learn==1.6.1):
-    python eval/evaluate_models.py
-
-Skrip ini membaca ../data-science/data/pesan_pasien_dummy.csv, memakai pembagian
-train/validasi/test yang sama dengan pelatihan, dan mencetak:
-  1. Perbandingan intent: TF-IDF + Logistic Regression vs TF-IDF + Linear SVM (metrik sama).
-  2. Evaluasi ekstraksi entitas: CRF saja (F1 span) dan alur serving penuh extract() (akurasi per field).
-Hasil juga disimpan ke eval/hasil_evaluasi.json.
-"""
 import json
 import re
 import sys
