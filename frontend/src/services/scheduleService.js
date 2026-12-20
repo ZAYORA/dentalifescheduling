@@ -488,6 +488,15 @@ export const scheduleService = {
     return updatedItem;
   },
 
+  async finishAppointment(item, status, user) {
+    if (!firebaseEnabled) throw new Error('Fitur ini memerlukan koneksi Firebase.');
+    if (user?.role !== 'admin' || !['completed', 'no_show'].includes(status)) {
+      throw new Error('Perubahan status tidak diizinkan.');
+    }
+    return (await firebase()).write(status === 'completed' ? 'complete' : 'noShow', user,
+      { id: item.id, expected: item });
+  },
+
   async cancelAppointment(id, reason, currentUser) {
     if (firebaseEnabled) return (await firebase()).write('cancel', currentUser, { id, reason });
     if (currentUser?.role !== 'admin') {

@@ -1,18 +1,26 @@
 import React from 'react';
 import { AlertCircle, Edit3, MessageSquare, X, XCircle } from 'lucide-react';
 import { DOCTORS } from '../data/seedData';
-import { formatIndonesianDate, getOriginLabel } from '../utils/scheduleUtils';
+import { canFinish, formatIndonesianDate, getOriginLabel } from '../utils/scheduleUtils';
 import { StatusBadge } from './StatusBadge';
 
 export function AppointmentDetailModal({
   appointment,
   currentUser,
   onClose,
+  onFinish, savingOutcome,
   onEditByAdmin,
   onCancelByAdmin,
   onOpenDraftWA,
   onFixProposal,
 }) {
+  const [now, setNow] = React.useState(Date.now);
+  React.useEffect(() => {
+    if (!appointment || !onFinish) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, [appointment?.id, Boolean(onFinish)]);
   if (!appointment) return null;
   const doctor = DOCTORS.find((d) => d.id === appointment.doctorId);
   const isAdmin = currentUser?.role === 'admin';
@@ -130,6 +138,18 @@ export function AppointmentDetailModal({
             marginTop: 20,
           }}
         >
+          {isAdmin && onFinish && appointment.status === 'confirmed' && (
+            <>
+              {!canFinish(appointment, now) && <small style={{width:'100%'}}>Status kunjungan dapat diubah mulai pukul {appointment.startTime} WIB pada tanggal janji.</small>}
+              {['completed','no_show'].map(status => (
+                <button key={status} type="button" disabled={savingOutcome || !canFinish(appointment, now)}
+                  className={status === 'completed' ? 'btn btn-primary' : 'btn btn-secondary'}
+                  onClick={() => onFinish(appointment, status)}>
+                  {status === 'completed' ? 'Selesai' : 'Tidak Hadir'}
+                </button>
+              ))}
+            </>
+          )}
           {isAdmin && appointment.status === 'confirmed' && (
             <button
               type="button"

@@ -27,6 +27,8 @@ export default function App() {
   const [checkingSession, setCheckingSession] = useState(isFirebase);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [historyQuery, setHistoryQuery] = useState('');
+  const [readyForAlerts, setReadyForAlerts] = useState(false);
+  const [savingOutcome, setSavingOutcome] = useState(false);
   const [appointments, setAppointments] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
   const latestScheduleRead = useRef(0);
@@ -109,6 +111,7 @@ export default function App() {
     if (isFirebase) {
       let active = true;
       setLoadingData(true);
+      setReadyForAlerts(false);
       const stop = scheduleService.watchFirebaseAppointments(user, (items, baseItems) => {
         if (!active) return;
         if (baseItems) {
@@ -122,10 +125,12 @@ export default function App() {
         }
         latestScheduleRead.current += 1;
         setAppointments(items);
+        setReadyForAlerts(true);
         setLoadingData(false);
       }, (err) => {
         if (!active) return;
         latestScheduleRead.current += 1;
+        setReadyForAlerts(false);
         setAppointments([]);
         setLoadingData(false);
         pushToast('error', 'Gagal Memuat Jadwal', err.message);
@@ -345,6 +350,7 @@ export default function App() {
         key={`${user.role}:${user.id}`}
         appointments={appointments}
         doctors={DOCTORS}
+        readyForAlerts={readyForAlerts}
         onSearchResult={setDetailAppointment}
         onLogout={isPreview ? undefined : handleLogout}
         onPrimaryAction={() =>
@@ -469,6 +475,22 @@ export default function App() {
             (user.role === 'admin' || item.doctorId === user.id)) || null}
         currentUser={user}
         onClose={() => setDetailAppointment(null)}
+        savingOutcome={savingOutcome}
+        onFinish={isFirebase ? async (item, status) => {
+          const label = status === 'completed' ? 'Selesai' : 'Tidak Hadir';
+          if (savingOutcome || !window.confirm(`Tandai janji ${item.patientName} pukul ${item.startTime} sebagai ${label}? Status ini bersifat final.`)) return;
+          setSavingOutcome(true);
+          try {
+            const result = await scheduleService.finishAppointment(item, status, user);
+            await syncAfterWrite(result, user);
+            setDetailAppointment(current => current?.id === item.id ? null : current);
+            pushToast('success', 'Status tersimpan', label);
+          } catch (err) {
+            pushToast('error', 'Gagal menyimpan status', err.message);
+          } finally {
+            setSavingOutcome(false);
+          }
+        } : undefined}
         onEditByAdmin={(appt) => {
           setDetailAppointment(null);
           openAdminForm(appt);

@@ -19,7 +19,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { detectConflict, isAllowedAppointmentDuration, validateAppointmentInput } from '../utils/scheduleUtils.js';
+import { canFinish, detectConflict, isAllowedAppointmentDuration, validateAppointmentInput } from '../utils/scheduleUtils.js';
 
 // ==========================================
 // NORMALISASI STATUS JANJI TEMU
@@ -45,6 +45,9 @@ function normalizeStatus(status) {
     dibatalkan: 'cancelled',
     cancelled: 'cancelled',
 
+    tidak_hadir: 'no_show',
+    'tidak hadir': 'no_show',
+    no_show: 'no_show',
     selesai: 'completed',
     completed: 'completed',
   };
@@ -490,7 +493,7 @@ export function createFirebaseSchedule({ auth, db }) {
     const doctorAction = ['submit', 'resubmit'].includes(action);
     const newAppointment = ['submit', 'create'].includes(action);
     const scheduleEdit = newAppointment || ['edit', 'resubmit'].includes(action);
-    const transitions = { approve: ['pending'], revise: ['pending'], resubmit: ['pending', 'needs_revision'], edit: ['confirmed'], cancel: ['confirmed'] };
+    const transitions = { approve: ['pending'], revise: ['pending'], resubmit: ['pending', 'needs_revision'], edit: ['confirmed'], complete: ['confirmed'], noShow: ['confirmed'], cancel: ['confirmed'] };
     if (!newAppointment && !Object.hasOwn(transitions, action)) throw new Error('Aksi tidak dikenali.');
     const account = auth.currentUser;
     if (!account || !user) throw new Error('Silakan login kembali.');
@@ -520,17 +523,18 @@ export function createFirebaseSchedule({ auth, db }) {
     // Query server sebelum transaksi. Baca ulang seluruh dokumen relevan di transaksi
     // untuk mendeteksi perubahan paralel pada janji yang sudah ada. Dokumen baru
     // yang dibuat bersamaan belum terkunci; gunakan untuk uji coba satu operator.
-    const current = await getDocsFromServer(appointmentQuery(verified));
+    const finishing = ['complete', 'noShow'].includes(action);
+    const current = finishing ? { docs: [] } : await getDocsFromServer(appointmentQuery(verified));
     const raw = current.docs.map(d => d.data());
     const statusValue = (canonical, fallback) => raw.find(d => normalizeStatus(d.status) === canonical)?.status || fallback;
-    const statuses = { pending: statusValue('pending','menunggu'), confirmed: statusValue('confirmed','terkonfirmasi'), needs_revision: statusValue('needs_revision','perlu_penyesuaian'), cancelled: statusValue('cancelled','dibatalkan') };
+    const statuses = { completed: statusValue('completed','selesai'), no_show: statusValue('no_show','tidak_hadir'), pending: statusValue('pending','menunggu'), confirmed: statusValue('confirmed','terkonfirmasi'), needs_revision: statusValue('needs_revision','perlu_penyesuaian'), cancelled: statusValue('cancelled','dibatalkan') };
     const origin = doctorAction ? raw.find(d => ['doctor','dokter'].includes(String(d.asal_pencatatan).toLowerCase()))?.asal_pencatatan || 'dokter' : 'admin';
     const patientNewRef = isNewPatient ? doc(collection(db,'patients')) : null;
     const historyRef = doc(collection(db,'appointment_history'));
     const profileRef = doc(db,'users',account.uid);
-    const actionNames = { create:'buat', submit:'buat', approve:'setujui', revise:'minta_penyesuaian', resubmit:'ajukan_ulang', edit:'ubah', cancel:'batal' };
-    const nextStatuses = { create:'confirmed', submit:'pending', approve:'confirmed', revise:'needs_revision', resubmit:'pending', edit:'confirmed', cancel:'cancelled' };
-    const labels = { create:'Janji dibuat admin', submit:'Pengajuan janji dibuat dokter', approve:'Pengajuan disetujui admin', revise:reason, resubmit:'Pengajuan dikirim ulang oleh dokter', edit:'Jadwal diperbarui admin', cancel:reason };
+    const actionNames = { create:'buat', submit:'buat', approve:'setujui', revise:'minta_penyesuaian', resubmit:'ajukan_ulang', edit:'ubah', complete:'selesai', noShow:'tidak_hadir', cancel:'batal' };
+    const nextStatuses = { create:'confirmed', submit:'pending', approve:'confirmed', revise:'needs_revision', resubmit:'pending', edit:'confirmed', complete:'completed', noShow:'no_show', cancel:'cancelled' };
+    const labels = { create:'Janji dibuat admin', submit:'Pengajuan janji dibuat dokter', approve:'Pengajuan disetujui admin', revise:reason, resubmit:'Pengajuan dikirim ulang oleh dokter', complete:'Kunjungan selesai', noShow:'Pasien tidak hadir', edit:'Jadwal diperbarui admin', cancel:reason };
     try {
       return await runTransaction(db, async tx => {
         const profile = await tx.get(profileRef);
@@ -545,6 +549,12 @@ export function createFirebaseSchedule({ auth, db }) {
           if (!previous || !transitions[action].includes(previous.status)) throw new Error('Status janji sudah berubah atau janji tidak ditemukan. Muat ulang halaman.');
           if (['approve','revise','resubmit'].includes(action) && previous.createdByRole !== 'doctor') throw new Error('Janji ini bukan pengajuan dokter.');
           if (doctorAction && previous.doctorId !== verified.id) throw new Error('Pengajuan bukan milik dokter ini.');
+        }
+        if (finishing) {
+          if (!canFinish(previous)) throw new Error('Waktu mulai janji belum tercapai atau tidak valid.');
+          if (['date','startTime','endTime','doctorId','patientId'].some(k => previous[k] !== input.expected?.[k])) {
+            throw new Error('Jadwal berubah. Periksa kembali detail janji.');
+          }
         }
         const schedule = scheduleEdit ? data : previous;
         const checkSlot = scheduleEdit || action === 'approve';
@@ -581,7 +591,8 @@ export function createFirebaseSchedule({ auth, db }) {
           const conflict = detectConflict({ ...schedule, excludeId:reference.id, appointments:latest.filter(d=>d.exists()).map(normalizeAppointment) });
           if (conflict.hasConflict) throw new Error(conflict.reason);
         }
-        const nextStatus = statuses[nextStatuses[action]];
+        const nextStatus = finishing && previousRaw.status === 'confirmed'
+          ? nextStatuses[action] : statuses[nextStatuses[action]];
         let patch = { status:nextStatus };
         let savedPatient = null;
         if (scheduleEdit) {

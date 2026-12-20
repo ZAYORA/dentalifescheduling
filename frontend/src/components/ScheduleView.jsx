@@ -11,8 +11,9 @@ import {
   Plus,
   Utensils,
 } from 'lucide-react';
-import { DOCTORS, getLocalDateStr } from '../data/seedData';
+import { DOCTORS } from '../data/seedData';
 import {
+  clinicClock, liveSchedule,
   addDays,
   buildDoctorDailyTimeline,
   detectConflict,
@@ -36,7 +37,7 @@ const STATUS_FILTER_STYLES = `
   }
   .dl-status-grid {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(123px, 1fr));
     gap: 8px;
     width: 100%;
   }
@@ -78,6 +79,8 @@ const STATUS_FILTER_STYLES = `
   .dl-status-confirmed { background: #e8f2e7; border-color: #d5e5d2; color: #41683d; }
   .dl-status-pending { background: #fff4d8; border-color: #f5e4b5; color: #946613; }
   .dl-status-needs_revision { background: #fff0df; border-color: #f4dcc0; color: #a65e24; }
+  .dl-status-completed { background:#e1f0ff; color:#185381; }
+  .dl-status-no_show { background:#edf0f4; color:#414c5c; }
   .dl-status-cancelled { background: #fce9e9; border-color: #f2d1d1; color: #a43b3b; }
   .dl-status-button.active {
     background: var(--sage-primary, #577256);
@@ -152,14 +155,15 @@ const STATUS_FILTER_STYLES = `
 `;
 
 function AppointmentCardRow({
-  appointment, doctor, isAdmin, slotStillFree, onViewDetail, onQuickAdd,
+  appointment, marker, doctor, isAdmin, slotStillFree, onViewDetail, onQuickAdd,
   onApproveProposal, onRequestRevision, onOpenDraftWA,
 }) {
   const isCancelled = appointment.status === 'cancelled';
   const badgeCls = getStatusBadgeClass(appointment.status);
 
   return (
-    <div className={`slot-card status-${appointment.status}`}>
+    <div className={`slot-card status-${appointment.status}`}
+      style={marker(appointment) ? {borderLeft:'4px solid #267864',background:'#f0f8f4'} : undefined}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0, flex: 1 }}>
         <div className="time-pill">
           <div className="time-pill-start">{appointment.startTime}</div>
@@ -177,6 +181,7 @@ function AppointmentCardRow({
             >
               {appointment.patientName}
             </strong>
+            {marker(appointment) && <strong style={{color:'#22634f'}}>{marker(appointment)}</strong>}
             <span className={`badge ${badgeCls}`}>• {getStatusLabel(appointment.status)}</span>
             {isAdmin && doctor && (
               <span className="badge badge-neutral">
@@ -269,7 +274,17 @@ export function ScheduleView({
   inDashboard = false,
 }) {
   const isAdmin = currentUser.role === 'admin';
-  const today = getLocalDateStr(0);
+  const [clock, setClock] = useState(() => clinicClock());
+  React.useEffect(() => {
+    const tick = () => setClock(clinicClock());
+    const timer = setInterval(tick, 10000);
+    window.addEventListener('focus', tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
+  const today = clock.date;
 
   const [viewMode, setViewMode] = useState('daily'); // 'daily' | 'weekly'
   const [dailyDisplay, setDailyDisplay] = useState('agenda'); // 'agenda' | 'slots' (dokter terpilih)
@@ -309,9 +324,14 @@ export function ScheduleView({
     ['confirmed', 'Terkonfirmasi'],
     ['pending', 'Menunggu'],
     ['needs_revision', 'Perlu Penyesuaian'],
+    ['completed', 'Selesai'],
+    ['no_show', 'Tidak Hadir'],
     ['cancelled', 'Dibatalkan'],
   ];
-  const rowActions = { onApproveProposal, onRequestRevision, onOpenDraftWA };
+  const live = liveSchedule(matchingPeriod, clock);
+  const marker = item => live.current.includes(item) ? 'Sedang berlangsung' :
+    live.next.includes(item) ? 'Berikutnya' : '';
+  const rowActions = { marker, onApproveProposal, onRequestRevision, onOpenDraftWA };
 
   // Untuk mode Harian dengan 1 dokter terpilih (selalu true untuk role dokter)
   const singleDoctorTimeline = useMemo(() => {
@@ -495,6 +515,28 @@ export function ScheduleView({
         )}
       </div>
 
+      {(viewMode === 'daily' ? selectedDate === today : weekDays.some(d => d.dateStr === today)) &&
+        ['all','confirmed'].includes(statusFilter) && (
+          <section aria-label="Jadwal saat ini" style={{
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center',
+            width: 'clamp(min(100%, 520px), 74%, 900px)', maxWidth: '100%', boxSizing: 'border-box',
+            margin: '10px auto 0', padding: '11px 16px', gap: '6px 12px', textAlign: 'center',
+            borderRadius: 10, background: '#fff0ee', border: '1px solid #f5c1bb', color: '#982e31',
+            fontSize: 15, lineHeight: '20px'
+          }}>
+            <strong style={{display:'inline-flex',alignItems:'center',gap:7,whiteSpace:'nowrap'}}>
+              <Clock size={17} />Sekarang {clock.time} WIB
+            </strong>
+            {[...live.current, ...live.next].map(item => (
+              <button key={item.id} type="button" className="btn btn-secondary btn-sm"
+                style={{whiteSpace:'normal',height:'auto',maxWidth:'100%',overflowWrap:'anywhere',color:'#902e32',background:'#fff',borderColor:'#edb7b3'}} onClick={() => onSelectAppointment(item)}>
+                {marker(item)} · {item.startTime} · {item.patientName}
+                {isAdmin && !activeDoctor && ' · ' + (DOCTORS.find(d => d.id === item.doctorId)?.shortName || item.doctorId)}
+              </button>
+            ))}
+            {!live.next.length && <small style={{fontSize:13,color:'#763e40'}}>Tidak ada janji berikutnya hari ini.</small>}
+          </section>
+        )}
       <div className="calendar-agenda">
         {/* Konten Harian */}
         {viewMode === 'daily' && activeDoctor && singleDoctorTimeline && (
@@ -710,6 +752,8 @@ export function ScheduleView({
                     {dayItems.map((item) => {
                       const doc = DOCTORS.find((d) => d.id === item.doctorId);
                       const borderColor =
+                        item.status === 'completed' ? '#3478a8' :
+                        item.status === 'no_show' ? '#8592a3' :
                         item.status === 'confirmed'
                           ? 'var(--sage-primary)'
                           : item.status === 'pending'
@@ -743,6 +787,7 @@ export function ScheduleView({
                           >
                             {item.patientName}
                           </div>
+                          <small>{marker(item) || getStatusLabel(item.status)}</small>
                           {isAdmin && (
                             <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
                               {doc?.shortName}

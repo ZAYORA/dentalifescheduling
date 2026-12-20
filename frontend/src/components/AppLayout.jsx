@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   BarChart3,
   Calendar,
   ClipboardCheck,
@@ -12,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ClinicLogo } from './ClinicLogo';
-import { formatIndonesianDate, getStatusLabel } from '../utils/scheduleUtils';
+import { appointmentChanges, formatIndonesianDate, getStatusLabel } from '../utils/scheduleUtils';
 
 export function AppLayout({
   user,
@@ -23,6 +24,7 @@ export function AppLayout({
   appointments = [],
   doctors = [],
   onSearchResult,
+  readyForAlerts,
   pendingBadgeCount = 0,
   revisionBadgeCount = 0,
   children,
@@ -146,6 +148,8 @@ export function AppLayout({
           </div>
 
           <div className="topbar-right">
+            {readyForAlerts && <AppointmentBell items={isAdmin ? appointments : appointments.filter(a => a.doctorId === user.id)}
+              onSelect={onSearchResult} />}
             <button type="button" className="btn btn-primary" onClick={onPrimaryAction}>
               <Plus size={16} />
               <span>{isAdmin ? 'Tambah Janji' : 'Ajukan Janji'}</span>
@@ -275,5 +279,83 @@ function GlobalSearch({ user, appointments, doctors, activeTab, onSelect }) {
         {!visible.length && <div className="dl-global-empty">Tidak ada janji yang cocok. Coba nama, nomor RM, dokter, atau tanggal lain.</div>}
       </div>}
     </form>
+  );
+}
+
+function AppointmentBell({ items, onSelect }) {
+  const [open, setOpen] = useState(false);
+  const [events, setEvents] = useState([]);
+  const root = useRef(null);
+  const previous = useRef(null);
+  const sequence = useRef(0);
+
+  useEffect(() => {
+    // Snapshot awal menjadi acuan. Pengayaan nama pasien tidak memicu notifikasi.
+    const current = new Map(items.map(a => [a.id, a]));
+    if (previous.current) {
+      const added = appointmentChanges(previous.current, items)
+        .map(event => ({ ...event, key: ++sequence.current }));
+      if (added.length || current.size !== previous.current.size ||
+          [...previous.current.keys()].some(id => !current.has(id))) {
+        setEvents(old => [...added, ...old.filter(e => current.has(e.id))].slice(0, 50));
+      }
+    }
+    previous.current = current;
+  }, [items]);
+
+  useEffect(() => {
+    if (!open) return;
+    function outside(e) {
+      if (!root.current?.contains(e.target)) setOpen(false);
+    }
+    function escape(e) {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        root.current?.querySelector('button')?.focus();
+      }
+    }
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  const unread = events.filter(e => !e.read).length;
+  return (
+    <div ref={root} style={{position:'relative'}}>
+      <button type="button" className="btn btn-soft btn-sm" aria-expanded={open}
+        aria-label={`Notifikasi, ${unread} belum dibaca`} onClick={() => setOpen(!open)}>
+        <Bell size={17} />
+        {unread > 0 && <b style={{position:'absolute',right:-5,top:-6,background:'#a23039',color:'white',borderRadius:12,padding:'2px 5px',fontSize:11}}>{unread}</b>}
+      </button>
+      {open && <section aria-label="Notifikasi janji" style={{
+        position:'fixed', top:64, right:12, width:'min(350px, 94vw)', background:'white',
+        padding:14, borderRadius:14, boxShadow:'0 8px 32px #122a2430', maxHeight:'66vh', overflowY:'auto'
+      }}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
+          <strong>Notifikasi</strong>
+          {unread > 0 && <button type="button" className="btn btn-soft btn-sm"
+            onClick={() => setEvents(old => old.map(e => ({...e, read:true})))}>Tandai semua dibaca</button>}
+        </div>
+        {!events.length && <small>Belum ada perubahan sejak halaman dibuka.</small>}
+        {events.map(event => {
+          const item = items.find(a => a.id === event.id);
+          if (!item) return null;
+          return <button type="button" key={event.key} style={{
+            display:'block',width:'100%',padding:12,textAlign:'left',border:0,borderRadius:8,
+            background:event.read ? 'white' : '#edf5ec',color:'#254337',marginTop:4,cursor:'pointer'
+          }} onClick={() => {
+            setEvents(old => old.map(e => e.key === event.key ? {...e,read:true} : e));
+            setOpen(false);
+            onSelect(item);
+          }}>
+            <strong>{!event.read && '● '}{event.title}</strong><br />
+            {item.patientName} · {event.date} · {event.time} WIB
+          </button>;
+        })}
+      </section>}
+    </div>
   );
 }

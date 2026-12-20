@@ -219,7 +219,7 @@ export function validateAppointmentInput({ patientName, doctorId, date, startTim
 
 /**
  * Deteksi bentrok jadwal untuk dokter yang sama pada tanggal yang sama.
- * Hanya janji berstatus 'confirmed' yang memblokir slot; untuk dokter berbeda diperbolehkan.
+ * Janji terkonfirmasi dan riwayat kunjungan final tetap menempati slot dokter.
  */
 export function detectConflict({ appointments, doctorId, date, startTime, endTime, excludeId = null }) {
   if (!doctorId || !date || !startTime || !endTime) {
@@ -257,7 +257,7 @@ export function detectConflict({ appointments, doctorId, date, startTime, endTim
       item.id !== excludeId &&
       item.doctorId === doctorId &&
       item.date === date &&
-      item.status === 'confirmed' &&
+      ['confirmed', 'completed', 'no_show'].includes(item.status) &&
       timesOverlap(startTime, endTime, item.startTime, item.endTime)
   );
 
@@ -282,7 +282,7 @@ export function buildDoctorDailyTimeline({ appointments, doctor, date, statusFil
     .filter((a) => a.doctorId === doctor.id && a.date === date)
     .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
 
-  const activeBlocking = dayAppointments.filter((a) => a.status === 'confirmed' || a.status === 'pending');
+  const activeBlocking = dayAppointments.filter((a) => ['confirmed', 'pending', 'completed', 'no_show'].includes(a.status));
 
   const emptySlots = doctor.isByCall
     ? STANDARD_PRACTICE_SLOTS.filter(
@@ -355,6 +355,8 @@ export function getStatusBadgeClass(status) {
     confirmed: 'badge-confirmed',
     pending: 'badge-pending',
     needs_revision: 'badge-revision',
+    completed: 'badge-confirmed',
+    no_show: 'badge-neutral',
     cancelled: 'badge-cancelled',
   }[status] || 'badge-neutral';
 }
@@ -367,6 +369,8 @@ export function getStatusLabel(status) {
       return 'Menunggu Persetujuan FO';
     case 'needs_revision':
       return 'Perlu Penyesuaian';
+    case 'completed': return 'Selesai';
+    case 'no_show': return 'Tidak Hadir';
     case 'cancelled':
       return 'Dibatalkan Admin FO';
     default:
@@ -378,7 +382,7 @@ export function getOriginLabel(appointment) {
   if (appointment.createdByRole === 'admin') {
     return 'Dicatat oleh admin';
   }
-  if (appointment.status === 'confirmed') {
+  if (['confirmed', 'completed', 'no_show'].includes(appointment.status)) {
     return 'Diajukan oleh dokter - disetujui FO';
   }
   return 'Diajukan oleh dokter';
@@ -622,4 +626,40 @@ export function groupPatientAppointments(appointments) {
     byPatient.get(key).appointments.push(appointment);
   }
   return [...byPatient.values()];
+}
+
+export function clinicClock(now = Date.now()) {
+  const iso = new Date(Number(now) + 7 * 3600000).toISOString();
+  return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
+}
+
+export function canFinish(item, now = Date.now()) {
+  if (item?.status !== 'confirmed') return false;
+  const start = Date.parse(item.date + 'T' + item.startTime + ':00+07:00');
+  return Number.isFinite(start) && now >= start;
+}
+
+export function liveSchedule(items, clock) {
+  const today = items.filter(a => a.date === clock.date && a.status === 'confirmed');
+  const current = today.filter(a => a.startTime <= clock.time && clock.time < a.endTime);
+  const upcoming = today.filter(a => a.startTime > clock.time)
+    .sort((a,b) => a.startTime.localeCompare(b.startTime));
+  return { current, next: upcoming.filter(a => a.startTime === upcoming[0].startTime) };
+}
+
+export function appointmentChanges(previous, items) {
+  const changes = [];
+  for (const a of items) {
+    const old = previous.get(a.id);
+    let title;
+    if (!old) title = a.status === 'pending' ? 'Pengajuan baru' : 'Janji baru';
+    else if (old.status !== a.status) {
+      title = a.status === 'confirmed' ? 'Pengajuan disetujui' :
+        a.status === 'pending' ? 'Pengajuan ulang' : getStatusLabel(a.status);
+    } else if (['date','startTime','endTime','doctorId'].some(k => old[k] !== a[k])) {
+      title = 'Jadwal diubah';
+    }
+    if (title) changes.push({ id: a.id, title, date: a.date, time: a.startTime, read: false });
+  }
+  return changes;
 }
