@@ -306,10 +306,36 @@ Konfigurasi deployment cloud (Render) tersedia di **`../render.yaml`**, yang men
 5. Daftarkan origin frontend yang sesuai pada `CORS_ORIGINS` dan jangan menyimpan `GEMINI_API_KEY` di frontend.
 
 ---
+### Perbandingan Konfigurasi Ekstraksi Entitas
+
+Lima konfigurasi dilatih dan dinilai dengan metrik yang sama (F1 mikro, kecocokan span persis) pada split yang sama. Pemilihan model memakai rata-rata F1 `validasi` dan `valid_variasi`; data test tidak dipakai untuk memilih. Sumber: `notebooks/02_entity_extraction.ipynb`, bagian 8 dan 9.
+
+| Konfigurasi | Validasi | Valid variasi | Test | Set tantangan (12 pesan) | Skor pemilihan |
+|---|---:|---:|---:|---:|---:|
+| A. Rule-based (regex + kamus) | 0,9534 | 0,9505 | 0,9531 | 0,9062 | 0,9520 |
+| B. CRF, data asli | 0,9972 | 0,7809 | 0,9921 | 0,8333 | 0,8890 |
+| **C. CRF + augmentasi (dipilih)** | **1,0000** | **1,0000** | **1,0000** | 0,8529 | **1,0000** |
+| D. spaCy NER, data asli | 1,0000 | 0,8517 | 0,9791 | 0,8125 | 0,9259 |
+| E. spaCy NER + augmentasi | 1,0000 | 0,9958 | 0,9869 | 0,8696 | 0,9979 |
+
+CRF terbaik memakai `c1=0,1` dan `c2=0,01` (pencarian hiperparameter pada F1 validasi).
+
+### Pengaruh Augmentasi Data
+
+Augmentasi hanya dilakukan pada data latih (416 menjadi 889 pesan): nama pasien dan dokter diganti atau ditambahkan, serta variasi kalimat "hari ..." dan "menjadi".
+
+| Pembanding | Tanpa augmentasi | Dengan augmentasi | Selisih |
+|---|---:|---:|---:|
+| CRF, F1 test | 0,9921 | 1,0000 | +0,0079 |
+| CRF, F1 valid variasi | 0,7809 | 1,0000 | +0,2191 |
+| CRF, F1 set tantangan | 0,8333 | 0,8529 | +0,0196 |
+| spaCy, F1 valid variasi | 0,8517 | 0,9958 | +0,1441 |
+
+**Cara membaca:** pada test, selisihnya kecil karena 19,6% pola kalimat test sudah sama dengan train. Kenaikan terbesar ada pada `valid_variasi` (nama dan dokter yang tidak ada di train), tetapi set itu dibuat dengan fungsi augmentasi yang sama dengan latih sehingga sebagian kenaikan memang dirancang. Pada set tantangan buatan tangan (12 pesan) kenaikannya kecil dan aturan murni (A) justru tertinggi (0,9062). Karena itu hasil ekstraksi tetap ditampilkan sebagai saran untuk ditinjau admin. Kesalahan pada set tantangan: nama tanpa kata pengantar ("aku Dika"), format "Nama: ...", singkatan "bsk".
 
 # Paket Gen AI Dentalife
 
-Dokumen ini menjelaskan fitur AI generatif (draf pesan konfirmasi) dan bagian pendukungnya. Untuk model klasifikasi, evaluasi, dan daftar endpoint, lihat [`README.md`](README.md).
+Dokumen ini menjelaskan fitur AI generatif (draf pesan konfirmasi) dan bagian pendukungnya. Untuk model klasifikasi, evaluasi, dan daftar endpoint.
 
 ## Ringkasan
 
